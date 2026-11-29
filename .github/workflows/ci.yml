@@ -434,9 +434,11 @@ jobs:
         run: |
           cargo build --release --locked -p spacetime-ctl
           CTL=target/release/spacetime-ctl
+          LAST_LOG=
           check() {
             if ! "$@"; then
               echo "::error::provenance step failed at: $*"
+              [ -n "$LAST_LOG" ] && [ -f "$LAST_LOG" ] && cat "$LAST_LOG"
               exit 1
             fi
           }
@@ -529,6 +531,7 @@ jobs:
           print("signed chain written:", len(lines), "lines")
           PY
           $CTL provenance verify --attestation target/signed.chain | tee target/signed-verify.txt
+          LAST_LOG=target/signed-verify.txt
           check grep -q '^attestation_status=verified$' target/signed-verify.txt
           # The mirror and the binary must agree on the digest, or the fixture keys are not the
           # ones this build actually uses.
@@ -553,6 +556,7 @@ jobs:
             "$(printf 'host-facts' | sha256sum | cut -d' ' -f1)" > target/signed.provenance
           $CTL machine gate --measurement target/signed.measurement --provenance target/signed.provenance --attestation target/signed.chain > target/gate-signed.txt 2>&1 || true
           cat target/gate-signed.txt
+          LAST_LOG=target/gate-signed.txt
           check grep -q 'provenance_gate=verified_target_4gb' target/gate-signed.txt
           check grep -q 'attestation=verified' target/gate-signed.txt
           check grep -q 'ci_marker=true' target/gate-signed.txt
