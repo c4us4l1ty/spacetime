@@ -1,7 +1,9 @@
 //! CLI supervisor for Spacetime (Blocks 1-12 offline slices).
 
 use spacetime_bench::{
-    baseline_profile, baseline_toml, bounded_resource_gate, evaluate_provenance_gate,
+    baseline_profile, baseline_toml, bounded_resource_gate,
+    evaluate_provenance_gate_with_attestation,
+    hostclass::{detect_host_class, HostClass},
     target_profiles, ProvenanceGateStatus, ResourceGateStatus,
 };
 use spacetime_cortex::{Cortex, ScriptedCortex};
@@ -33,10 +35,12 @@ pub mod distill;
 mod econbench;
 mod initramfs;
 pub mod memory;
+pub mod provenance_cmd;
 pub mod security;
 mod space;
 mod taskpack;
 mod verify;
+pub mod workload_cmd;
 pub mod workspace;
 
 const USAGE: &str = r#"spacetime-ctl — Spacetime Supervisor CLI
@@ -130,6 +134,8 @@ pub fn run(args: &[String]) -> Result<()> {
         "audit" => cmd_audit(&args[1..]),
         "space" => space::cmd_space(&args[1..]),
         "machine" => cmd_machine(&args[1..]),
+        "workload" => workload_cmd::cmd_workload(&args[1..]),
+        "provenance" => provenance_cmd::cmd_provenance(&args[1..]),
         "digest" => {
             if args.len() != 2 {
                 return Err(SpacetimeError::new("usage: digest <text>"));
@@ -748,19 +754,70 @@ fn cmd_machine(args: &[String]) -> Result<()> {
 }
 
 fn cmd_machine_provenance(args: &[String]) -> Result<()> {
-    let flags = parse_exact_flags(args, &["--measurement", "--provenance"])?;
-    let measurement = &flags["--measurement"];
-    let provenance = &flags["--provenance"];
-    let meas_path = Path::new(measurement);
-    let prov_path = Path::new(provenance);
-    let eval = evaluate_provenance_gate(Some(meas_path), Some(prov_path));
+    let allowed = ["--measurement", "--provenance", "--attestation"];
+    let mut map = std::collections::BTreeMap::new();
+    let mut index = 0;
+    while index < args.len() {
+        let name = &args[index];
+        if !allowed.contains(&name.as_str()) {
+            return Err(SpacetimeError::new(format!("unknown flag: {name}")));
+        }
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| SpacetimeError::new(format!("missing value for {name}")))?;
+        ensure_flag_value(name, value)?;
+        if map.insert(name.clone(), value.clone()).is_some() {
+            return Err(SpacetimeError::new(format!("duplicate {name} flag")));
+        }
+        index += 2;
+    }
+    let measurement = map
+        .get("--measurement")
+        .ok_or_else(|| SpacetimeError::new("missing flag --measurement"))?
+        .clone();
+    let provenance = map
+        .get("--provenance")
+        .ok_or_else(|| SpacetimeError::new("missing flag --provenance"))?
+        .clone();
+    let attestation = map.get("--attestation").cloned();
+    let eval = evaluate_provenance_gate_with_attestation(
+        Some(Path::new(&measurement)),
+        Some(Path::new(&provenance)),
+        attestation.as_deref().map(Path::new),
+    );
     println!(
         "provenance_gate={} target_profile={} measurement_digest={} provenance_digest={}",
-        eval.status.as_str(),
+        eval.status.evidence_label(),
         eval.target_profile,
         eval.measurement_digest,
         eval.provenance_digest
     );
+    println!(
+        "attestation={}",
+        if eval.attestation.is_some() {
+            "verified"
+        } else {
+            "none"
+        }
+    );
+    if let Some(summary) = &eval.attestation {
+        println!(
+            "attestation_signing_digest={} signed_fields={} operator={} reviewer={}",
+            summary.signing_digest,
+            summary.signed_fields,
+            summary.operator_label,
+            summary.reviewer_label
+        );
+        println!(
+            "attestation_operator_key={} attestation_reviewer_key={}",
+            summary.operator_key_fingerprint, summary.reviewer_key_fingerprint
+        );
+    }
+    if attestation.is_none() {
+        println!(
+            "reason=no attestation chain supplied; operator and reviewer are unchecked text labels"
+        );
+    }
     for reason in &eval.reasons {
         println!("reason={reason}");
     }
@@ -773,6 +830,90 @@ fn cmd_machine_provenance(args: &[String]) -> Result<()> {
 }
 
 fn cmd_machine_gate(args: &[String]) -> Result<()> {
+    // `--attestation` is optional. When given it must be paired with `--measurement` and
+    // `--provenance`, because a signature proves nothing about a bundle it does not cover.
+    if let Some(position) = args.iter().position(|arg| arg == "--attestation") {
+        let attestation = args
+            .get(position + 1)
+            .ok_or_else(|| SpacetimeError::new("missing value for --attestation"))?
+            .clone();
+        ensure_flag_value("--attestation", &attestation)?;
+        let rest = args_without(args, "--attestation");
+        // All three flags are required together, so one parser owns the whole shape instead of
+        // three single-flag parsers that each reject the other two.
+        let flags = parse_exact_flags(&rest, &["--measurement", "--provenance"])?;
+        let measurement = flags["--measurement"].clone();
+        let provenance = flags["--provenance"].clone();
+        let eval = evaluate_provenance_gate_with_attestation(
+            Some(Path::new(&measurement)),
+            Some(Path::new(&provenance)),
+            Some(Path::new(&attestation)),
+        );
+        let gate = bounded_resource_gate(Some(Path::new(&measurement)))?;
+        let (gate_label, evaluator_label) = machine_gate_labels(gate.status);
+        // The pure verifier answers "are these signatures real and do they cover this bundle?".
+        // The release gate also asks "was this decided on the recorded physical machine?", and a
+        // virtual, containerized, or CI host can never satisfy that second question.
+        let host = detect_host_class();
+        let ci_marker = ci_marker_present();
+        let release = release_label_for_host(eval.status, &host, ci_marker);
+        println!(
+            "attesting_host={} ci_marker={}",
+            if host.virtualized {
+                "virtual"
+            } else {
+                "physical_or_unknown"
+            },
+            ci_marker
+        );
+        println!(
+            "resource_gate={} evaluator={} release_gate={} target_profile={} baseline_target_profile={} provenance_gate={} attestation={} measurement_count={}",
+            gate_label,
+            evaluator_label,
+            release,
+            gate.target_profile,
+            gate.baseline_profile,
+            eval.status.evidence_label(),
+            if eval.attestation.is_some() {
+                "verified"
+            } else {
+                "none"
+            },
+            gate.measurements.len(),
+        );
+        if let Some(summary) = &eval.attestation {
+            println!(
+                "attestation_signing_digest={} signed_fields={} operator={} reviewer={}",
+                summary.signing_digest,
+                summary.signed_fields,
+                summary.operator_label,
+                summary.reviewer_label
+            );
+        }
+        for reason in gate.reasons.iter().chain(eval.reasons.iter()) {
+            println!("reason={reason}");
+        }
+        if release == "unmeasured_virtual_host" || release == "unmeasured_ci_host" {
+            println!(
+                "reason=the attesting process is not the recorded physical machine \
+                 ({}, ci_marker={}); signatures can be verified here but a release gate cannot be \
+                 claimed",
+                host.summary(),
+                ci_marker
+            );
+            return Err(SpacetimeError::new(
+                "release gate withheld: the attesting process is not on the recorded physical host",
+            ));
+        }
+        apply_release_gate(eval.status)?;
+        if gate.status == ResourceGateStatus::Fail {
+            return Err(SpacetimeError::new(
+                "bounded measurement shape exceeded a budget; no measured gate claimed",
+            ));
+        }
+        return Ok(());
+    }
+
     let measurement = optional_flag(args, "--measurement")?;
     let path = measurement.as_deref().map(Path::new);
     let gate = bounded_resource_gate(path)?;
@@ -818,6 +959,90 @@ fn cmd_machine_profiles(args: &[String]) -> Result<()> {
     }
     println!("baseline_gate={} measured=false", baseline_profile().id);
     Ok(())
+}
+
+/// Signatures answer "is this record real?"; release answers "was the decision made on the
+/// recorded physical machine?". A virtualized or containerized process can pass the first and
+/// never the second. Only the verified state is downgraded, so every other label keeps telling the
+/// truth about *why* it was withheld rather than blaming the host for something that did not
+/// happen. Taking the host class as an argument keeps this testable on any machine.
+pub(crate) fn release_label_for_host(
+    status: ProvenanceGateStatus,
+    host: &HostClass,
+    ci_marker: bool,
+) -> &'static str {
+    release_label_for_attesting_host(status, host.virtualized, ci_marker)
+}
+
+/// The rule itself, free of host probing so it can be tested from any machine — including a CI
+/// runner, where probing would report "virtual" and leave the physical branch untested.
+///
+/// Two independent signals guard the release gate. Virtualization detection can be fooled by a
+/// bare-metal runner that hides hypervisor breadcrumbs; the `CI` marker catches that accident. Both
+/// must be absent before a verified chain becomes a release. Neither is a boundary — a determined
+/// operator signs on the real potato and moves the files — which is why the signature and the host
+/// class are only two of several checks in the chain.
+pub(crate) fn release_label_for_attesting_host(
+    status: ProvenanceGateStatus,
+    virtualized: bool,
+    ci_marker: bool,
+) -> &'static str {
+    if status != ProvenanceGateStatus::VerifiedTarget4Gb {
+        return release_gate_label(status);
+    }
+    if virtualized {
+        "unmeasured_virtual_host"
+    } else if ci_marker {
+        "unmeasured_ci_host"
+    } else {
+        "measured_target_4gb"
+    }
+}
+
+/// True when the process believes it is running under continuous integration. Read once so the
+/// report and the decision cannot disagree.
+pub(crate) fn ci_marker_present() -> bool {
+    ["CI", "GITHUB_ACTIONS", "BUILDKITE", "GITLAB_CI"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// The release gate is the only field that can become `measured`, and it needs an accepted
+/// measurement shape *and* an accepted attestation. Anything less stays unmeasured or rejected.
+pub(crate) fn release_gate_label(status: ProvenanceGateStatus) -> &'static str {
+    match status {
+        ProvenanceGateStatus::VerifiedTarget4Gb => "measured_target_4gb",
+        ProvenanceGateStatus::VerifiedOptionalProfileBaselinePending => {
+            "measured_optional_baseline_pending"
+        }
+        ProvenanceGateStatus::Rejected => "rejected",
+        ProvenanceGateStatus::Unmeasured => "unmeasured",
+    }
+}
+
+/// A rejected bundle is an error; an unmeasured one is only a warning.
+fn apply_release_gate(status: ProvenanceGateStatus) -> Result<()> {
+    if status == ProvenanceGateStatus::Rejected {
+        return Err(SpacetimeError::new(
+            "provenance or attestation was rejected; release gate not satisfied",
+        ));
+    }
+    Ok(())
+}
+
+/// Copy of the argument list with one flag and its value removed.
+fn args_without(args: &[String], flag: &str) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == flag {
+            index += 2;
+            continue;
+        }
+        out.push(args[index].clone());
+        index += 1;
+    }
+    out
 }
 
 fn machine_gate_labels(status: ResourceGateStatus) -> (&'static str, &'static str) {
@@ -1158,6 +1383,46 @@ mod tests {
         assert!(validate_operator_count(10_001).is_err());
         assert!(validate_differential_limit(1).is_err());
         assert!(validate_differential_limit(10_000_001).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn attestation_mode_accepts_all_three_flags_in_any_order() -> Result<()> {
+        // Regression: the three-flag branch used single-flag parsers that each rejected the other
+        // two flags, so `machine gate --measurement a --provenance b --attestation c` — the only
+        // shape anyone actually types — failed with "unknown --measurement flag: --provenance".
+        for order in [
+            vec![
+                "--measurement",
+                "m",
+                "--provenance",
+                "p",
+                "--attestation",
+                "a",
+            ],
+            vec![
+                "--attestation",
+                "a",
+                "--measurement",
+                "m",
+                "--provenance",
+                "p",
+            ],
+            vec![
+                "--provenance",
+                "p",
+                "--attestation",
+                "a",
+                "--measurement",
+                "m",
+            ],
+        ] {
+            let args: Vec<String> = order.iter().map(|s| s.to_string()).collect();
+            let rest = args_without(&args, "--attestation");
+            let flags = parse_exact_flags(&rest, &["--measurement", "--provenance"])?;
+            assert_eq!(flags["--measurement"], "m");
+            assert_eq!(flags["--provenance"], "p");
+        }
         Ok(())
     }
 

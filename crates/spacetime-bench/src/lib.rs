@@ -5,8 +5,12 @@
 //! baseline gate. Host facts and measurement-file shapes are unmeasured; physical provenance is
 //! out of band. No RAM, CPU, boot-time, or latency claim is made.
 
+pub mod attest;
 pub mod econbench;
 pub mod economy;
+pub mod hostclass;
+pub mod simulate;
+pub mod workload;
 
 use spacetime_types::{sha256_hex, Result, SpacetimeError};
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,7 +128,7 @@ const MEASUREMENT_KEYS: [&str; 7] = [
     "cpu_percent",
 ];
 
-const NON_TARGET_HOST_MARKERS: [&str; 7] = [
+pub(crate) const NON_TARGET_HOST_MARKERS: [&str; 7] = [
     "github",
     "actions",
     "runner",
@@ -394,11 +398,25 @@ pub enum ProvenanceGateStatus {
 }
 
 impl ProvenanceGateStatus {
-    pub fn as_str(&self) -> &'static str {
+    /// The release label. Reaching `measured_*` requires both a verified record *and* an attesting
+    /// host that is allowed to make the claim, so this is not what an evidence field should print.
+    pub fn release_label(&self) -> &'static str {
         match self {
             Self::Unmeasured => "unmeasured_target_4gb",
             Self::VerifiedTarget4Gb => "measured_target_4gb",
             Self::VerifiedOptionalProfileBaselinePending => "measured_optional_baseline_pending",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    /// What the *evidence* is, independent of who is asking. A genuine signed record verified on a
+    /// CI runner is `verified_target_4gb`: the signatures hold. Whether that becomes a release is a
+    /// separate question answered by the host rule, and the two must never be reported as one value.
+    pub fn evidence_label(&self) -> &'static str {
+        match self {
+            Self::Unmeasured => "unmeasured_target_4gb",
+            Self::VerifiedTarget4Gb => "verified_target_4gb",
+            Self::VerifiedOptionalProfileBaselinePending => "verified_optional_baseline_pending",
             Self::Rejected => "rejected",
         }
     }
@@ -425,7 +443,20 @@ pub struct ProvenanceGateEvaluation {
     pub measurement_digest: String,
     pub provenance_digest: String,
     pub target_profile: String,
+    /// Present when an attestation chain was supplied and consumed.
+    pub attestation: Option<AttestationSummary>,
     pub reasons: Vec<String>,
+}
+
+/// What the gate consumed from an attestation, so a report can show it rather than assert it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttestationSummary {
+    pub signing_digest: String,
+    pub operator_label: String,
+    pub reviewer_label: String,
+    pub operator_key_fingerprint: String,
+    pub reviewer_key_fingerprint: String,
+    pub signed_fields: usize,
 }
 
 fn is_valid_hex64(digest: &str) -> bool {
@@ -452,6 +483,18 @@ pub fn evaluate_provenance_gate(
     measurement_path: Option<&Path>,
     provenance_path: Option<&Path>,
 ) -> ProvenanceGateEvaluation {
+    evaluate_provenance_gate_with_attestation(measurement_path, provenance_path, None)
+}
+
+/// Same gate, plus an optional signed attestation chain.
+///
+/// The three-argument form is what `machine gate --attestation` and `machine provenance` use. The
+/// two-argument form is preserved so existing callers keep the shape-only behaviour they document.
+pub fn evaluate_provenance_gate_with_attestation(
+    measurement_path: Option<&Path>,
+    provenance_path: Option<&Path>,
+    attestation_path: Option<&Path>,
+) -> ProvenanceGateEvaluation {
     let (intake, meas_host) = resource_gate_intake_and_host(measurement_path);
     let Some(prov_path) = provenance_path else {
         return ProvenanceGateEvaluation {
@@ -459,6 +502,7 @@ pub fn evaluate_provenance_gate(
             measurement_digest: intake.digest,
             provenance_digest: "none".to_string(),
             target_profile: intake.target_profile,
+            attestation: None,
             reasons: vec![
                 "no provenance bundle supplied; resource_gate stays unmeasured".to_string(),
             ],
@@ -471,6 +515,7 @@ pub fn evaluate_provenance_gate(
             measurement_digest: intake.digest,
             provenance_digest: "unavailable".to_string(),
             target_profile: intake.target_profile,
+            attestation: None,
             reasons: vec!["missing measurement file".to_string()],
         };
     }
@@ -481,6 +526,7 @@ pub fn evaluate_provenance_gate(
             measurement_digest: intake.digest,
             provenance_digest: "unavailable".to_string(),
             target_profile: intake.target_profile,
+            attestation: None,
             reasons: intake.reasons,
         };
     }
@@ -493,11 +539,13 @@ pub fn evaluate_provenance_gate(
                 measurement_digest: intake.digest,
                 provenance_digest: "unavailable".to_string(),
                 target_profile: intake.target_profile,
+                attestation: None,
                 reasons: vec![reason],
             };
         }
     };
     let provenance_digest = sha256_hex(raw.as_bytes());
+    let mut attestation: Option<AttestationSummary> = None;
     let mut kv = BTreeMap::new();
     for (idx, line) in raw.lines().enumerate() {
         if idx >= MEASUREMENT_LINE_LIMIT {
@@ -506,6 +554,7 @@ pub fn evaluate_provenance_gate(
                 measurement_digest: intake.digest,
                 provenance_digest,
                 target_profile: intake.target_profile,
+                attestation: None,
                 reasons: vec!["provenance file exceeds line bound".to_string()],
             };
         }
@@ -515,6 +564,7 @@ pub fn evaluate_provenance_gate(
                 measurement_digest: intake.digest,
                 provenance_digest,
                 target_profile: intake.target_profile,
+                attestation: None,
                 reasons: vec!["provenance line exceeds byte bound".to_string()],
             };
         }
@@ -528,6 +578,7 @@ pub fn evaluate_provenance_gate(
                 measurement_digest: intake.digest,
                 provenance_digest,
                 target_profile: intake.target_profile,
+                attestation: None,
                 reasons: vec!["provenance line is not key=value".to_string()],
             };
         };
@@ -539,6 +590,7 @@ pub fn evaluate_provenance_gate(
                 measurement_digest: intake.digest,
                 provenance_digest,
                 target_profile: intake.target_profile,
+                attestation: None,
                 reasons: vec!["provenance value exceeds byte bound".to_string()],
             };
         }
@@ -548,6 +600,7 @@ pub fn evaluate_provenance_gate(
                 measurement_digest: intake.digest,
                 provenance_digest,
                 target_profile: intake.target_profile,
+                attestation: None,
                 reasons: vec!["duplicate provenance key".to_string()],
             };
         }
@@ -626,8 +679,61 @@ pub fn evaluate_provenance_gate(
             measurement_digest: intake.digest,
             provenance_digest,
             target_profile: intake.target_profile,
+            attestation: None,
             reasons,
         };
+    }
+
+    // Structural typing is done. Everything above can be satisfied by editing text; the
+    // attestation below cannot. When a chain is supplied it must verify and agree with the bundle.
+    if let Some(chain_path) = attestation_path {
+        let rejection = |detail: String| ProvenanceGateEvaluation {
+            status: ProvenanceGateStatus::Rejected,
+            measurement_digest: intake.digest.clone(),
+            provenance_digest: provenance_digest.clone(),
+            target_profile: intake.target_profile.clone(),
+            attestation: None,
+            reasons: vec![detail],
+        };
+        let chain_text = match read_bounded_measurement(chain_path) {
+            Ok(text) => text,
+            Err(detail) => return rejection(detail),
+        };
+        let chain = match crate::attest::parse_attestation(&chain_text) {
+            Ok(chain) => chain,
+            Err(error) => return rejection(error.message()),
+        };
+        if let Err(failure) = crate::attest::verify_attestation(&chain) {
+            return rejection(failure.reason());
+        }
+        for (field, expected) in [
+            ("target_profile", intake.target_profile.as_str()),
+            ("measurement_host", meas_host.as_str()),
+            ("measurement_sha256", intake.digest.as_str()),
+        ] {
+            let actual = chain.fields.get(field).map(String::as_str).unwrap_or("");
+            if actual != expected {
+                return rejection(format!(
+                    "attestation field {field} does not match the bundle under review"
+                ));
+            }
+        }
+        attestation = Some(AttestationSummary {
+            signing_digest: crate::attest::signing_digest(&chain.fields),
+            operator_label: chain
+                .fields
+                .get("operator_label")
+                .cloned()
+                .unwrap_or_default(),
+            reviewer_label: chain
+                .fields
+                .get("reviewer_label")
+                .cloned()
+                .unwrap_or_default(),
+            operator_key_fingerprint: chain.operator_key.fingerprint(),
+            reviewer_key_fingerprint: chain.reviewer_key.fingerprint(),
+            signed_fields: chain.fields.len(),
+        });
     }
 
     let has_distinct_4gb = kv
@@ -644,8 +750,32 @@ pub fn evaluate_provenance_gate(
         measurement_digest: intake.digest,
         provenance_digest,
         target_profile: intake.target_profile,
+        attestation,
         reasons,
     }
+}
+
+/// Verify an attestation chain on its own, for `spacetime-ctl provenance verify`.
+pub fn verify_chain_file(path: &Path) -> std::result::Result<AttestationSummary, String> {
+    let text = read_bounded_measurement(path)?;
+    let chain = crate::attest::parse_attestation(&text).map_err(|error| error.message())?;
+    crate::attest::verify_attestation(&chain).map_err(|failure| failure.reason())?;
+    Ok(AttestationSummary {
+        signing_digest: crate::attest::signing_digest(&chain.fields),
+        operator_label: chain
+            .fields
+            .get("operator_label")
+            .cloned()
+            .unwrap_or_default(),
+        reviewer_label: chain
+            .fields
+            .get("reviewer_label")
+            .cloned()
+            .unwrap_or_default(),
+        operator_key_fingerprint: chain.operator_key.fingerprint(),
+        reviewer_key_fingerprint: chain.reviewer_key.fingerprint(),
+        signed_fields: chain.fields.len(),
+    })
 }
 
 fn read_bounded_measurement(path: &Path) -> std::result::Result<String, String> {
@@ -1115,7 +1245,8 @@ mod tests {
             evaluate_provenance_gate(Some(meas_path.as_path()), Some(ok_prov_path.as_path()));
         let _ = fs::remove_file(&ok_prov_path);
         assert_eq!(verified.status, ProvenanceGateStatus::VerifiedTarget4Gb);
-        assert_eq!(verified.status.as_str(), "measured_target_4gb");
+        assert_eq!(verified.status.evidence_label(), "verified_target_4gb");
+        assert_eq!(verified.status.release_label(), "measured_target_4gb");
 
         // 16 GB machine pretending to be 4gb_potato must be rejected.
         let bad_ram_s = ok_prov_text.replace("installed_ram_mb=4096", "installed_ram_mb=16384");

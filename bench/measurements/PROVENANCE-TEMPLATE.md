@@ -12,9 +12,12 @@ profiles are additional evidence, not replacements for that gate. Do not infer a
 `MemTotal`; select a registered profile explicitly and prove the machine identity out of band.
 This template does not change the proprietary license or legal release status.
 
-Filling this template does **not** create a measured resource gate. The current software validates
-measurement-file shape and budget arithmetic only; it cannot verify physical provenance. A later
-reviewed code path must consume accepted provenance before `resource_gate` can become measured.
+Filling this template does **not** create a measured resource gate. The software validates
+measurement-file shape and budget arithmetic, and it can now also require a **signed attestation
+chain** (`spacetime-ctl provenance`) whose signatures cover every field below. Even then it cannot
+verify physical provenance: a lying operator with a valid key produces a verified bundle. A
+reviewed code path must consume accepted provenance, and a human must confirm the machine, before
+`resource_gate` can become measured.
 
 ## 1. Explicit target profile
 
@@ -112,6 +115,8 @@ Expected current behavior for a within-budget file: `evaluator=pass_shape_only`,
 measured pass. An over-budget shape fails the shape-only evaluator and still makes no physical
 claim. A larger optional profile never promotes the baseline gate to measured.
 
+- Signed attestation chain (`spacetime-ctl provenance verify --attestation <file>`): `<verified /
+  rejected / not supplied, plus signing_digest>`
 - Operator attestation that the machine and raw evidence are genuine: `<name, date, signature>`
 - Reviewer attestation that provenance was checked out of band: `<name, date, signature>`
 - Explicit decision to implement/approve a reviewed provenance-consuming gate: `<pending / fill>`

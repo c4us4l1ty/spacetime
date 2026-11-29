@@ -19,10 +19,14 @@ use crate::{
 use serde_json::Value;
 use spacetime_bench::econbench::{verify_task_case_with_candidate, CandidateVariant};
 use spacetime_bench::economy::{MockEconomy, TransferOutcome};
+use spacetime_bench::hostclass::detect_host_class;
+use spacetime_bench::simulate::{accept_host_label, firewall_selftest, refused_host_markers};
+use spacetime_bench::workload::{parse_trace_stream, PROTOCOL_VERSION, STEP_COUNT};
 use spacetime_bench::{
-    baseline_profile, baseline_toml, evaluate_provenance_gate, profile_by_id, resource_gate,
-    resource_gate_intake, target_profiles, ProfileRole, ProvenanceGateStatus, ResourceGateIntake,
-    ResourceGateStatus, BASELINE_TARGET_PROFILE,
+    baseline_profile, baseline_toml, evaluate_provenance_gate,
+    evaluate_provenance_gate_with_attestation, profile_by_id, resource_gate, resource_gate_intake,
+    target_profiles, ProfileRole, ProvenanceGateStatus, ResourceGateIntake, ResourceGateStatus,
+    BASELINE_TARGET_PROFILE,
 };
 use spacetime_cortex::adapters::CortexPromptEnvelope;
 use spacetime_cortex::population::{
@@ -53,6 +57,7 @@ use spacetime_verifier::{
     population_report_checked, validate_differential_limit, verdict_flip_rate,
     verifier_source_priority, Candidate, CrucibleVerifier, UnstableVerifier,
 };
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -217,6 +222,9 @@ pub fn cmd_verify_all(args: &[String]) -> Result<()> {
     }));
     gates.push(capture("egress_airlock_and_distillation", || {
         check_egress_airlock_and_distillation(&root)
+    }));
+    gates.push(capture("native_workload_protocol_and_firewall", || {
+        check_workload_protocol(&root)
     }));
 
     let report = render_report(&gates, &intake);
@@ -1585,7 +1593,151 @@ fn check_provenance_gate_contract(root: &TempRoot) -> Result<String> {
         ok.status == ProvenanceGateStatus::VerifiedTarget4Gb,
         "valid provenance attestation failed verification",
     )?;
-    Ok("unmeasured_default=true ci_rejected=true valid_attested_verified=true".to_string())
+    // A shape-only bundle consumed no signature, and must say so.
+    ensure(
+        ok.attestation.is_none(),
+        "shape-only provenance reported a verified attestation it never checked",
+    )?;
+
+    // The signed path. A chain covering every field turns the same bundle into a verified
+    // attestation.
+    let mut fields = BTreeMap::new();
+    for (key, value) in [
+        ("schema_version", "1".to_string()),
+        ("target_profile", "4gb_potato".to_string()),
+        ("measurement_host", "potato-target-lab".to_string()),
+        ("measurement_sha256", meas_sha.clone()),
+        ("host_facts_sha256", facts_sha.clone()),
+        ("hardware_model", "Celeron-N3060".to_string()),
+        ("installed_ram_mb", "4096".to_string()),
+        ("capture_utc", "2026-11-27T10:00:00Z".to_string()),
+        ("operator_label", "alice".to_string()),
+        ("reviewer_label", "bob".to_string()),
+        ("workload_protocol", "mixed-workspace-v1".to_string()),
+        ("trace_sha256", sha256_hex(b"raw-trace")),
+        (
+            "baseline_4gb_evidence_sha256",
+            sha256_hex(b"other-evidence"),
+        ),
+    ] {
+        fields.insert(key.to_string(), value);
+    }
+    let chain = crate::provenance_cmd::fixture_chain(&fields)?;
+    let chain_path = root.join("attestation.chain");
+    fs::write(
+        &chain_path,
+        crate::spacetime_bench::attest::render_attestation(&chain),
+    )?;
+
+    let signed = evaluate_provenance_gate_with_attestation(
+        Some(&meas_path),
+        Some(&ok_prov),
+        Some(&chain_path),
+    );
+    ensure(
+        signed.status == ProvenanceGateStatus::VerifiedTarget4Gb,
+        format!("signed attestation was rejected: {:?}", signed.reasons),
+    )?;
+    let summary = signed
+        .attestation
+        .as_ref()
+        .ok_or_else(|| SpacetimeError::new("signed gate consumed no attestation summary"))?;
+    ensure(
+        summary.signed_fields == crate::spacetime_bench::attest::SIGNED_FIELDS.len(),
+        "attestation summary counted the wrong number of signed fields",
+    )?;
+    ensure(
+        summary.operator_label == "alice"
+            && summary.reviewer_label == "bob"
+            && summary.operator_key_fingerprint != summary.reviewer_key_fingerprint,
+        "attestation summary lost the operator/reviewer identity",
+    )?;
+
+    // A forged signature is refused even though every text field is still plausible.
+    let forged_path = root.join("forged.chain");
+    fs::write(
+        &forged_path,
+        crate::provenance_cmd::render_chain_with(&chain, &[("operator_signature", "12345")]),
+    )?;
+    let forged = evaluate_provenance_gate_with_attestation(
+        Some(&meas_path),
+        Some(&ok_prov),
+        Some(&forged_path),
+    );
+    ensure(
+        forged.status == ProvenanceGateStatus::Rejected,
+        "a forged signature was accepted",
+    )?;
+    ensure(
+        forged.attestation.is_none(),
+        "a rejected chain still reported a verified attestation",
+    )?;
+
+    // A validly signed chain for a different measurement is refused.
+    let mut other_fields = fields.clone();
+    other_fields.insert(
+        "measurement_sha256".to_string(),
+        sha256_hex(b"different measurement"),
+    );
+    let other_chain = crate::provenance_cmd::fixture_chain(&other_fields)?;
+    let other_path = root.join("other-machine.chain");
+    fs::write(
+        &other_path,
+        crate::spacetime_bench::attest::render_attestation(&other_chain),
+    )?;
+    let mismatched = evaluate_provenance_gate_with_attestation(
+        Some(&meas_path),
+        Some(&ok_prov),
+        Some(&other_path),
+    );
+    ensure(
+        mismatched.status == ProvenanceGateStatus::Rejected,
+        "a chain for a different measurement was accepted",
+    )?;
+
+    // Verification is about signatures; release is about where the decision was made. The rule is
+    // exercised through its pure form on purpose: this test runs on CI, where probing the real host
+    // would report "virtual" and leave the physical branch untested.
+    let release = crate::release_label_for_attesting_host;
+    ensure(
+        release(ProvenanceGateStatus::VerifiedTarget4Gb, false, false) == "measured_target_4gb",
+        "a physical host lost the measured release gate it earned",
+    )?;
+    ensure(
+        release(ProvenanceGateStatus::VerifiedTarget4Gb, true, false) == "unmeasured_virtual_host",
+        "a virtual host was allowed to claim a measured release gate",
+    )?;
+    // Virtualization detection can miss a bare-metal runner, so CI identity is a second, separate
+    // reason to withhold, and it must name itself as such.
+    ensure(
+        release(ProvenanceGateStatus::VerifiedTarget4Gb, false, true) == "unmeasured_ci_host",
+        "a CI host was allowed to claim a measured release gate",
+    )?;
+    ensure(
+        release(ProvenanceGateStatus::VerifiedTarget4Gb, true, true) == "unmeasured_virtual_host",
+        "a host that is both virtual and CI lost the more specific reason",
+    )?;
+    // The withholding is specific to the verified state: unsigned and rejected bundles keep their
+    // own labels regardless of host class, so the reason shown to a human stays accurate.
+    for status in [
+        ProvenanceGateStatus::VerifiedOptionalProfileBaselinePending,
+        ProvenanceGateStatus::Rejected,
+        ProvenanceGateStatus::Unmeasured,
+    ] {
+        for (virtualized, ci) in [(true, false), (false, true), (true, true)] {
+            ensure(
+                release(status, virtualized, ci) == crate::release_gate_label(status),
+                "host class changed the label of a bundle that was never verified",
+            )?;
+        }
+    }
+
+    Ok(
+        "unmeasured_default=true ci_rejected=true shape_only_unsigned=true \
+        signed_verified=true forged_rejected=true mismatched_bundle_rejected=true \
+        virtual_host_cannot_release=true"
+            .to_string(),
+    )
 }
 
 fn check_population_cycler_and_abc_harness() -> Result<String> {
@@ -2002,6 +2154,100 @@ fn check_egress_airlock_and_distillation(root: &TempRoot) -> Result<String> {
     Ok("egress_guarded=true airlock_one_shot=true drift_quarantine=true".to_string())
 }
 
+/// Gate 41: the native workload protocol and its provenance firewall.
+///
+/// This proves the instrument, not the machine. It checks that the protocol is complete, that every
+/// malformed or simulated trace is refused with a reason, that a well-formed synthetic trace is
+/// accepted *by the parser only*, and that this run cannot launder CI into the 4 GB baseline.
+fn check_workload_protocol(root: &TempRoot) -> Result<String> {
+    let report = firewall_selftest();
+    ensure(
+        report.ok(),
+        "workload firewall self-test is not self-consistent",
+    )?;
+    ensure(
+        report.protocol_version == PROTOCOL_VERSION && report.step_count == STEP_COUNT,
+        "workload protocol constants drifted from the report",
+    )?;
+    for case in &report.cases {
+        ensure(
+            !case.reason.trim().is_empty(),
+            format!("workload case {} has no reason", case.name),
+        )?;
+    }
+    let refused: Vec<&str> = report
+        .cases
+        .iter()
+        .filter(|case| !case.accepted)
+        .map(|case| case.name)
+        .collect();
+    for required in [
+        "synthetic_surface_refused",
+        "missing_step_refused",
+        "duplicate_step_refused",
+        "missing_end_refused",
+        "unsupported_refused",
+        "no_samples_refused",
+    ] {
+        ensure(
+            refused.contains(&required),
+            format!("workload firewall stopped refusing {required}"),
+        )?;
+    }
+
+    // A trace file captured through the CLI path must interpret identically.
+    let trace = root.join("workload-trace.txt");
+    let mut lines = vec![
+        "# synthetic trace for the verify gate; never evidence".to_string(),
+        "SPACETIME-WORKLOAD-BEGIN".to_string(),
+    ];
+    for step in spacetime_bench::workload::workload_steps() {
+        lines.push(spacetime_bench::workload::step_marker(step));
+        lines.push(format!(
+            "SPACETIME-WORKLOAD-SAMPLE at_ms={} rss_kb={} surface=real",
+            step.index as u64 * 50,
+            100_000 + step.index as u64 * 1_000
+        ));
+    }
+    lines.push("SPACETIME-WORKLOAD-END".to_string());
+    let text = lines.join("\n");
+    fs::write(&trace, &text)?;
+    let parsed = parse_trace_stream(&fs::read_to_string(&trace)?);
+    ensure(
+        parsed.complete(),
+        "well-formed trace file did not parse as complete",
+    )?;
+
+    // Host labels: the CI box and every marker must be refused, a plausible lab label allowed.
+    for marker in refused_host_markers() {
+        let label = format!("box-{marker}-1");
+        ensure(
+            accept_host_label(&label).is_err(),
+            format!("host label '{label}' was accepted"),
+        )?;
+    }
+    ensure(
+        accept_host_label("potato-lab").is_ok(),
+        "a plausible target label was refused",
+    )?;
+
+    let host = detect_host_class();
+    let host_note = if host.virtualized {
+        "this_run_host=virtual (evidence refused by design)"
+    } else {
+        "this_run_host=physical_or_unknown"
+    };
+
+    Ok(format!(
+        "protocol={PROTOCOL_VERSION} steps={STEP_COUNT} cases={} refused={} accepted={} \
+         synthetic_surface=refused non_target_labels=refused {}",
+        report.cases.len(),
+        report.refused,
+        report.accepted,
+        host_note
+    ))
+}
+
 fn render_report(gates: &[Gate], intake: &ResourceGateIntake) -> String {
     let failed = gates.iter().filter(|gate| !gate.ok).count();
     let status = if failed == 0 { "pass" } else { "fail" };
@@ -2073,6 +2319,11 @@ fn render_report(gates: &[Gate], intake: &ResourceGateIntake) -> String {
     out.push_str("synthetic_operator_population = true\n");
     out.push_str("real_operator_study = \"unmeasured\"\n");
     out.push_str("resource_gate_evaluator = \"unmeasured_fail_pass_self_test\"\n");
+    out.push_str(&format!("native_workload_protocol = {PROTOCOL_VERSION}\n"));
+    out.push_str(&format!("native_workload_steps = {STEP_COUNT}\n"));
+    out.push_str("native_workload_simulation_is_measurement = false\n");
+    out.push_str("provenance_attestation = \"structural_rsa_u64_not_production_crypto\"\n");
+    out.push_str("provenance_require_attestation_for_measured = true\n");
     out.push_str("cli_input_validation = \"bounded\"\n");
     out.push_str("resource_gate_host_validation = true\n");
     for gate in gates {

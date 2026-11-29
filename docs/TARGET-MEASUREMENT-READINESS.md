@@ -49,16 +49,23 @@ with:
 
 ## Build and gate status
 
-The machine report does **not** unblock the full 4 GB resource gate by itself. This checkout has no
-native mixed-workspace product workload yet, and the exploratory CLI profiler cannot measure cold
-product startup, full workspace/concurrent RSS, tab switching, or fresh-snapshot cost. Do not use
-CLI-only samples, idle measurements, CI results, or the user-reported specifications as gate values.
+The machine report does **not** unblock the full 4 GB resource gate by itself. The exploratory CLI
+profiler cannot measure cold product startup, full workspace/concurrent RSS, tab switching, or
+fresh-snapshot cost. Do not use CLI-only samples, idle measurements, CI results, or the user-reported
+specifications as gate values.
 
-Before recording any performance result, implement the remaining Block 3 local tasks (the
-protocol-distillation half; `bench/taskpack/` now supplies the 7 + 7 planted-invariant and
-transmutation candidates) and the full workload,
-then define and run its cold-start, mixed-workspace concurrency, active/hidden-tab, snapshot, and
-CPU/RSS protocol on the identified target. Keep raw traces and completed provenance out of band.
+**Update 2026-11-29:** the native mixed-workspace workload now exists as a protocol. See
+`docs/WORKLOAD-MEASUREMENT-RUNBOOK.md`. `bench/workload/sample.py` runs
+`spacetime-gui --bench-workload`, samples the whole process tree, and writes a trace;
+`spacetime-ctl workload interpret` derives `peak_rss_kb`, `boot_ms`, `tab_switch_ms`, and
+`cpu_percent`, and refuses the trace unless the host is physical and the label is not CI/synthetic.
+The instrument is exercised on every CI push and is expected to be **refused** there, which is the
+regression test. What is still missing is only the physical run on the recorded machine.
+
+The remaining Block 3 task-pack work is complete (twenty seeded candidates, three families). What
+remains before a recorded performance result is the target run itself, plus a separate reviewed
+decision on turning an accepted provenance record into a measured gate. Keep raw traces and
+completed provenance out of band.
 Until the resulting evidence has been reviewed and a provenance-consuming gate exists,
 `resource_gate = "unmeasured_target_4gb"`, `performance_claims = "unmeasured"`, and
 `block3_done = false`; Block 4 remains gated.
