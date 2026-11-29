@@ -65,7 +65,10 @@ fn run_controlling(
     command
         .arg(script())
         .args(args)
-        .env("PATH", std::env::join_paths(search).expect("a filtered PATH must be joinable"))
+        .env(
+            "PATH",
+            std::env::join_paths(search).expect("a filtered PATH must be joinable"),
+        )
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY");
     if let Some(value) = display {
@@ -84,7 +87,10 @@ fn run_controlling_with_wayland(args: &[&str]) -> std::process::Output {
     Command::new(bash)
         .arg(script())
         .args(args)
-        .env("PATH", std::env::join_paths(search).expect("a filtered PATH must be joinable"))
+        .env(
+            "PATH",
+            std::env::join_paths(search).expect("a filtered PATH must be joinable"),
+        )
         .env("WAYLAND_DISPLAY", "wayland-0")
         .env_remove("DISPLAY")
         .output()
