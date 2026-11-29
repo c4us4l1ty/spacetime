@@ -1,7 +1,8 @@
 //! CLI supervisor for Spacetime (Blocks 1-12 offline slices).
 
 use spacetime_bench::{
-    baseline_profile, baseline_toml, bounded_resource_gate, evaluate_provenance_gate,
+    baseline_profile, baseline_toml, bounded_resource_gate,
+    evaluate_provenance_gate_with_attestation,
     target_profiles, ProvenanceGateStatus, ResourceGateStatus,
 };
 use spacetime_cortex::{Cortex, ScriptedCortex};
@@ -33,6 +34,7 @@ pub mod distill;
 mod econbench;
 mod initramfs;
 pub mod memory;
+pub mod provenance_cmd;
 pub mod security;
 mod space;
 mod taskpack;
@@ -132,6 +134,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "space" => space::cmd_space(&args[1..]),
         "machine" => cmd_machine(&args[1..]),
         "workload" => workload_cmd::cmd_workload(&args[1..]),
+        "provenance" => provenance_cmd::cmd_provenance(&args[1..]),
         "digest" => {
             if args.len() != 2 {
                 return Err(SpacetimeError::new("usage: digest <text>"));
@@ -750,12 +753,37 @@ fn cmd_machine(args: &[String]) -> Result<()> {
 }
 
 fn cmd_machine_provenance(args: &[String]) -> Result<()> {
-    let flags = parse_exact_flags(args, &["--measurement", "--provenance"])?;
-    let measurement = &flags["--measurement"];
-    let provenance = &flags["--provenance"];
-    let meas_path = Path::new(measurement);
-    let prov_path = Path::new(provenance);
-    let eval = evaluate_provenance_gate(Some(meas_path), Some(prov_path));
+    let allowed = ["--measurement", "--provenance", "--attestation"];
+    let mut map = std::collections::BTreeMap::new();
+    let mut index = 0;
+    while index < args.len() {
+        let name = &args[index];
+        if !allowed.contains(&name.as_str()) {
+            return Err(SpacetimeError::new(format!("unknown flag: {name}")));
+        }
+        let value = args
+            .get(index + 1)
+            .ok_or_else(|| SpacetimeError::new(format!("missing value for {name}")))?;
+        ensure_flag_value(name, value)?;
+        if map.insert(name.clone(), value.clone()).is_some() {
+            return Err(SpacetimeError::new(format!("duplicate {name} flag")));
+        }
+        index += 2;
+    }
+    let measurement = map
+        .get("--measurement")
+        .ok_or_else(|| SpacetimeError::new("missing flag --measurement"))?
+        .clone();
+    let provenance = map
+        .get("--provenance")
+        .ok_or_else(|| SpacetimeError::new("missing flag --provenance"))?
+        .clone();
+    let attestation = map.get("--attestation").cloned();
+    let eval = evaluate_provenance_gate_with_attestation(
+        Some(Path::new(&measurement)),
+        Some(Path::new(&provenance)),
+        attestation.as_deref().map(Path::new),
+    );
     println!(
         "provenance_gate={} target_profile={} measurement_digest={} provenance_digest={}",
         eval.status.as_str(),
@@ -763,6 +791,32 @@ fn cmd_machine_provenance(args: &[String]) -> Result<()> {
         eval.measurement_digest,
         eval.provenance_digest
     );
+    println!(
+        "attestation={}",
+        if eval.attestation.is_some() {
+            "verified"
+        } else {
+            "none"
+        }
+    );
+    if let Some(summary) = &eval.attestation {
+        println!(
+            "attestation_signing_digest={} signed_fields={} operator={} reviewer={}",
+            summary.signing_digest,
+            summary.signed_fields,
+            summary.operator_label,
+            summary.reviewer_label
+        );
+        println!(
+            "attestation_operator_key={} attestation_reviewer_key={}",
+            summary.operator_key_fingerprint, summary.reviewer_key_fingerprint
+        );
+    }
+    if attestation.is_none() {
+        println!(
+            "reason=no attestation chain supplied; operator and reviewer are unchecked text labels"
+        );
+    }
     for reason in &eval.reasons {
         println!("reason={reason}");
     }
@@ -775,6 +829,62 @@ fn cmd_machine_provenance(args: &[String]) -> Result<()> {
 }
 
 fn cmd_machine_gate(args: &[String]) -> Result<()> {
+    // `--attestation` is optional. When given it must be paired with `--measurement` and
+    // `--provenance`, because a signature proves nothing about a bundle it does not cover.
+    if let Some(position) = args.iter().position(|arg| arg == "--attestation") {
+        let attestation = args
+            .get(position + 1)
+            .ok_or_else(|| SpacetimeError::new("missing value for --attestation"))?
+            .clone();
+        ensure_flag_value("--attestation", &attestation)?;
+        let rest = args_without(args, "--attestation");
+        let measurement = optional_flag(&rest, "--measurement")?
+            .ok_or_else(|| SpacetimeError::new("--attestation requires --measurement"))?;
+        let provenance = optional_flag(&rest, "--provenance")?
+            .ok_or_else(|| SpacetimeError::new("--attestation requires --provenance"))?;
+        let eval = evaluate_provenance_gate_with_attestation(
+            Some(Path::new(&measurement)),
+            Some(Path::new(&provenance)),
+            Some(Path::new(&attestation)),
+        );
+        let gate = bounded_resource_gate(Some(Path::new(&measurement)))?;
+        let (gate_label, evaluator_label) = machine_gate_labels(gate.status);
+        println!(
+            "resource_gate={} evaluator={} release_gate={} target_profile={} baseline_target_profile={} provenance_gate={} attestation={} measurement_count={}",
+            gate_label,
+            evaluator_label,
+            release_gate_label(&eval.status),
+            gate.target_profile,
+            gate.baseline_profile,
+            eval.status.as_str(),
+            if eval.attestation.is_some() {
+                "verified"
+            } else {
+                "none"
+            },
+            gate.measurements.len(),
+        );
+        if let Some(summary) = &eval.attestation {
+            println!(
+                "attestation_signing_digest={} signed_fields={} operator={} reviewer={}",
+                summary.signing_digest,
+                summary.signed_fields,
+                summary.operator_label,
+                summary.reviewer_label
+            );
+        }
+        for reason in gate.reasons.iter().chain(eval.reasons.iter()) {
+            println!("reason={reason}");
+        }
+        apply_release_gate(eval.status)?;
+        if gate.status == ResourceGateStatus::Fail {
+            return Err(SpacetimeError::new(
+                "bounded measurement shape exceeded a budget; no measured gate claimed",
+            ));
+        }
+        return Ok(());
+    }
+
     let measurement = optional_flag(args, "--measurement")?;
     let path = measurement.as_deref().map(Path::new);
     let gate = bounded_resource_gate(path)?;
@@ -820,6 +930,44 @@ fn cmd_machine_profiles(args: &[String]) -> Result<()> {
     }
     println!("baseline_gate={} measured=false", baseline_profile().id);
     Ok(())
+}
+
+/// The release gate is the only field that can become `measured`, and it needs an accepted
+/// measurement shape *and* an accepted attestation. Anything less stays unmeasured or rejected.
+fn release_gate_label(status: &ProvenanceGateStatus) -> &'static str {
+    match status {
+        ProvenanceGateStatus::VerifiedTarget4Gb => "measured_target_4gb",
+        ProvenanceGateStatus::VerifiedOptionalProfileBaselinePending => {
+            "measured_optional_baseline_pending"
+        }
+        ProvenanceGateStatus::Rejected => "rejected",
+        ProvenanceGateStatus::Unmeasured => "unmeasured",
+    }
+}
+
+/// A rejected bundle is an error; an unmeasured one is only a warning.
+fn apply_release_gate(status: ProvenanceGateStatus) -> Result<()> {
+    if status == ProvenanceGateStatus::Rejected {
+        return Err(SpacetimeError::new(
+            "provenance or attestation was rejected; release gate not satisfied",
+        ));
+    }
+    Ok(())
+}
+
+/// Copy of the argument list with one flag and its value removed.
+fn args_without(args: &[String], flag: &str) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] == flag {
+            index += 2;
+            continue;
+        }
+        out.push(args[index].clone());
+        index += 1;
+    }
+    out
 }
 
 fn machine_gate_labels(status: ResourceGateStatus) -> (&'static str, &'static str) {

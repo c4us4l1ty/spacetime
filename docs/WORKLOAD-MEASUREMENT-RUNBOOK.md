@@ -78,7 +78,13 @@ draft is a shape-only artifact. It becomes evidence only after:
 1. the raw trace and its SHA-256 are retained out of band,
 2. `bench/measurements/PROVENANCE-TEMPLATE.md` is filled on the machine and signed by an operator,
 3. a distinct reviewer checks the evidence out of band,
-4. `spacetime-ctl machine provenance --measurement <file> --provenance <file>` accepts the pair.
+4. `spacetime-ctl machine provenance --measurement <file> --provenance <file> --attestation
+   <chain>` accepts the triple, and `machine gate` with the same three flags reports
+   `release_gate=measured_target_4gb`.
+
+Step 4's text fields alone are not enough any more: `--attestation` supplies two independent
+signatures over all thirteen signed fields, so an operator and reviewer who never signed cannot be
+typed into existence. See `docs/ADR-0011-signed-provenance-attestation.md`.
 
 Until all four happen, every report keeps `resource_gate = "unmeasured_target_4gb"` and
 `performance_claims = "unmeasured"`.

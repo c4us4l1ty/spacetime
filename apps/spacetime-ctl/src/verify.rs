@@ -23,7 +23,8 @@ use spacetime_bench::hostclass::detect_host_class;
 use spacetime_bench::simulate::{accept_host_label, firewall_selftest, refused_host_markers};
 use spacetime_bench::workload::{parse_trace_stream, PROTOCOL_VERSION, STEP_COUNT};
 use spacetime_bench::{
-    baseline_profile, baseline_toml, evaluate_provenance_gate, profile_by_id, resource_gate,
+    baseline_profile, baseline_toml, evaluate_provenance_gate,
+    evaluate_provenance_gate_with_attestation, profile_by_id, resource_gate,
     resource_gate_intake, target_profiles, ProfileRole, ProvenanceGateStatus, ResourceGateIntake,
     ResourceGateStatus, BASELINE_TARGET_PROFILE,
 };
@@ -56,6 +57,7 @@ use spacetime_verifier::{
     population_report_checked, validate_differential_limit, verdict_flip_rate,
     verifier_source_priority, Candidate, CrucibleVerifier, UnstableVerifier,
 };
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1591,7 +1593,108 @@ fn check_provenance_gate_contract(root: &TempRoot) -> Result<String> {
         ok.status == ProvenanceGateStatus::VerifiedTarget4Gb,
         "valid provenance attestation failed verification",
     )?;
-    Ok("unmeasured_default=true ci_rejected=true valid_attested_verified=true".to_string())
+    // A shape-only bundle consumed no signature, and must say so.
+    ensure(
+        ok.attestation.is_none(),
+        "shape-only provenance reported a verified attestation it never checked",
+    )?;
+
+    // The signed path. A chain covering every field turns the same bundle into a verified
+    // attestation.
+    let mut fields = BTreeMap::new();
+    for (key, value) in [
+        ("schema_version", "1".to_string()),
+        ("target_profile", "4gb_potato".to_string()),
+        ("measurement_host", "potato-target-lab".to_string()),
+        ("measurement_sha256", meas_sha.clone()),
+        ("host_facts_sha256", facts_sha.clone()),
+        ("hardware_model", "Celeron-N3060".to_string()),
+        ("installed_ram_mb", "4096".to_string()),
+        ("capture_utc", "2026-11-27T10:00:00Z".to_string()),
+        ("operator_label", "alice".to_string()),
+        ("reviewer_label", "bob".to_string()),
+        ("workload_protocol", "mixed-workspace-v1".to_string()),
+        ("trace_sha256", sha256_hex(b"raw-trace")),
+        ("baseline_4gb_evidence_sha256", sha256_hex(b"other-evidence")),
+    ] {
+        fields.insert(key.to_string(), value);
+    }
+    let chain = crate::provenance_cmd::fixture_chain(&fields)?;
+    let chain_path = root.join("attestation.chain");
+    fs::write(
+        &chain_path,
+        crate::spacetime_bench::attest::render_attestation(&chain),
+    )?;
+
+    let signed = evaluate_provenance_gate_with_attestation(
+        Some(&meas_path),
+        Some(&ok_prov),
+        Some(&chain_path),
+    );
+    ensure(
+        signed.status == ProvenanceGateStatus::VerifiedTarget4Gb,
+        format!("signed attestation was rejected: {:?}", signed.reasons),
+    )?;
+    let summary = signed
+        .attestation
+        .as_ref()
+        .ok_or_else(|| SpacetimeError::new("signed gate consumed no attestation summary"))?;
+    ensure(
+        summary.signed_fields == crate::spacetime_bench::attest::SIGNED_FIELDS.len(),
+        "attestation summary counted the wrong number of signed fields",
+    )?;
+    ensure(
+        summary.operator_label == "alice"
+            && summary.reviewer_label == "bob"
+            && summary.operator_key_fingerprint != summary.reviewer_key_fingerprint,
+        "attestation summary lost the operator/reviewer identity",
+    )?;
+
+    // A forged signature is refused even though every text field is still plausible.
+    let forged_path = root.join("forged.chain");
+    fs::write(
+        &forged_path,
+        crate::provenance_cmd::render_chain_with(&chain, &[("operator_signature", "12345")]),
+    )?;
+    let forged = evaluate_provenance_gate_with_attestation(
+        Some(&meas_path),
+        Some(&ok_prov),
+        Some(&forged_path),
+    );
+    ensure(
+        forged.status == ProvenanceGateStatus::Rejected,
+        "a forged signature was accepted",
+    )?;
+    ensure(
+        forged.attestation.is_none(),
+        "a rejected chain still reported a verified attestation",
+    )?;
+
+    // A validly signed chain for a different measurement is refused.
+    let mut other_fields = fields.clone();
+    other_fields.insert(
+        "measurement_sha256".to_string(),
+        sha256_hex(b"different measurement"),
+    );
+    let other_chain = crate::provenance_cmd::fixture_chain(&other_fields)?;
+    let other_path = root.join("other-machine.chain");
+    fs::write(
+        &other_path,
+        crate::spacetime_bench::attest::render_attestation(&other_chain),
+    )?;
+    let mismatched = evaluate_provenance_gate_with_attestation(
+        Some(&meas_path),
+        Some(&ok_prov),
+        Some(&other_path),
+    );
+    ensure(
+        mismatched.status == ProvenanceGateStatus::Rejected,
+        "a chain for a different measurement was accepted",
+    )?;
+
+    Ok("unmeasured_default=true ci_rejected=true shape_only_unsigned=true \
+        signed_verified=true forged_rejected=true mismatched_bundle_rejected=true"
+        .to_string())
 }
 
 fn check_population_cycler_and_abc_harness() -> Result<String> {
@@ -2176,6 +2279,8 @@ fn render_report(gates: &[Gate], intake: &ResourceGateIntake) -> String {
     out.push_str(&format!("native_workload_protocol = {PROTOCOL_VERSION}\n"));
     out.push_str(&format!("native_workload_steps = {STEP_COUNT}\n"));
     out.push_str("native_workload_simulation_is_measurement = false\n");
+    out.push_str("provenance_attestation = \"structural_rsa_u64_not_production_crypto\"\n");
+    out.push_str("provenance_require_attestation_for_measured = true\n");
     out.push_str("cli_input_validation = \"bounded\"\n");
     out.push_str("resource_gate_host_validation = true\n");
     for gate in gates {

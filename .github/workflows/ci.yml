@@ -301,6 +301,8 @@ jobs:
           grep -q '^native_workload_protocol = 1$' target/verify.toml
           grep -q '^native_workload_steps = 7$' target/verify.toml
           grep -q '^native_workload_simulation_is_measurement = false$' target/verify.toml
+          grep -q 'signed_verified=true forged_rejected=true' target/verify.toml
+          grep -q '^provenance_require_attestation_for_measured = true$' target/verify.toml
 
       - name: Blocks 4-12 offline CLI smoke
         run: |
@@ -427,6 +429,37 @@ jobs:
           test -f bench/targets/profiles.tsv
           test -f bench/measurements/PROVENANCE-TEMPLATE.md
           grep -q 'out of band' bench/measurements/PROVENANCE-TEMPLATE.md
+
+      - name: Provenance attestation tooling
+        run: |
+          cargo build --release --locked -p spacetime-ctl
+          target/release/spacetime-ctl provenance keygen > target/keygen.txt
+          cat target/keygen.txt
+          grep -q '^probe_roundtrip=true$' target/keygen.txt
+          grep -q '^signed_field_count=13$' target/keygen.txt
+          grep -q 'not production cryptography' target/keygen.txt
+          grep -q '^operator_key_e=65537$' target/keygen.txt
+          # The template ships with blank signed fields, so it can never verify as-is.
+          target/release/spacetime-ctl provenance keygen --out target/attestation.template
+          cat target/attestation.template
+          if target/release/spacetime-ctl provenance verify --attestation target/attestation.template; then
+            echo "a blank template verified; the signature check is broken"
+            exit 1
+          fi
+          # A signed chain is exercised by the verify gate; confirm the gate reports it.
+          grep -q 'name = "provenance_gate_contract"' target/verify.toml
+          # A CI host can never reach a measured release gate, even with every flag supplied.
+          printf 'schema_version=1\ntarget_profile=4gb_potato\nmeasurement_host=ci_host_bench\npeak_rss_kb=3000000\nboot_ms=900\ntab_switch_ms=900\n' > target/ci.measurement
+          printf 'schema_version=1\ntarget_profile=4gb_potato\nmeasurement_host=ci_host_bench\nmeasurement_sha256=%s\nhost_facts_sha256=%s\nhardware_model=CI\ninstalled_ram_mb=4096\ncapture_utc=2026-11-29T00:00:00Z\noperator=alice\nreviewer=bob\nworkload_protocol=mixed-workspace-v1\n' \
+            "$(sha256sum target/ci.measurement | cut -d' ' -f1)" \
+            "$(printf 'host-facts' | sha256sum | cut -d' ' -f1)" > target/ci.provenance
+          target/release/spacetime-ctl machine gate --measurement target/ci.measurement --provenance target/ci.provenance --attestation target/attestation.template > target/gate-ci.txt || true
+          cat target/gate-ci.txt
+          if grep -q 'release_gate=measured' target/gate-ci.txt; then
+            echo "CI host reached a measured release gate"
+            exit 1
+          fi
+          grep -q 'release_gate=' target/gate-ci.txt
 
       - name: Block 3 offline console and EconBench
         run: |
