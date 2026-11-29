@@ -124,6 +124,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 /// SHA-256 of the golden payload, published so both implementations can be compared by hand.
+#[cfg(test)]
 const GOLDEN_SIGNING_DIGEST: &str =
     "a4065adcca3903db38160c4ef24d23a57fb1dc2e59c5f6076b33ab2e49a828ea";
 
