@@ -46,8 +46,5 @@ jobs:
           git config user.name "spacetime-fmt-bot"
           git config user.email "fmt-bot@spacetime.local"
           git add -A
-          git commit -m "Apply rustfmt to the workload protocol increment
-
-Formatting only: no behaviour change. Produced by the temporary format-helper
-workflow on the toolchain CI uses."
+          git commit -m "Apply rustfmt: formatting only, no behaviour change"
           git push origin "HEAD:${{ github.ref_name }}"
