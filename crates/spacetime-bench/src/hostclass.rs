@@ -138,8 +138,6 @@ fn dmi_identity() -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
     fn non_target_markers_are_rejected_by_the_host_label_rule() {
         for label in [
