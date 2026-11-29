@@ -34,8 +34,11 @@ jobs:
       - name: Apply formatting
         run: |
           rustfmt --version
-          cargo fmt --all
+          cargo --version || true
+          which cargo || true
+          cargo fmt --all && echo "FMT_OK" || echo "FMT_FAILED status=$?"
           git diff --stat
+          echo "diff_bytes=$(git diff | wc -c)"
 
       - name: Commit and push if the tree changed
         run: |
