@@ -14,7 +14,7 @@ use crate::{
     adversarial_report, cmd_crucible_adversarial, cmd_crucible_differential,
     cmd_crucible_false_pass, cmd_crucible_fixture_population, cmd_crucible_population,
     cmd_crucible_verify, cmd_machine_gate, crucible_inputs, fixture_population_report,
-    panel_resolution_for_task, release_gate_label, run_task, state_path,
+    panel_resolution_for_task, run_task, state_path,
 };
 use serde_json::Value;
 use spacetime_bench::econbench::{verify_task_case_with_candidate, CandidateVariant};
