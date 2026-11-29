@@ -46,7 +46,16 @@ pub fn detect_host_class() -> HostClass {
     let mut signals = Vec::new();
 
     if let Some((product, vendor)) = dmi_identity() {
-        for needle in ["kvm", "qemu", "vmware", "virtualbox", "xen", "hyper-v", "bhyve", "bochs"] {
+        for needle in [
+            "kvm",
+            "qemu",
+            "vmware",
+            "virtualbox",
+            "xen",
+            "hyper-v",
+            "bhyve",
+            "bochs",
+        ] {
             if product.contains(needle) || vendor.contains(needle) {
                 signals.push(VirtualizationSignal {
                     source: "dmi".to_string(),

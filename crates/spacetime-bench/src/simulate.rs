@@ -15,7 +15,7 @@
 
 use crate::workload::{
     interpret_run, parse_trace_stream, step_marker, workload_steps, Sample, WorkloadMetrics,
-    WorkloadRejection, MARK_BEGIN, MARK_END, MARK_UNSUPPORTED, STEP_COUNT, PROTOCOL_VERSION,
+    WorkloadRejection, MARK_BEGIN, MARK_END, MARK_UNSUPPORTED, PROTOCOL_VERSION, STEP_COUNT,
 };
 use crate::NON_TARGET_HOST_MARKERS;
 
@@ -65,7 +65,11 @@ pub fn synthetic_trace_lines(simulated_surface: bool) -> Vec<String> {
             "SPACETIME-WORKLOAD-SAMPLE at_ms={} rss_kb={} surface={}{}",
             step.index as u64 * 100,
             90_000 + step.index as u64 * 4_096,
-            if simulated_surface { "simulated" } else { "offline_fixture" },
+            if simulated_surface {
+                "simulated"
+            } else {
+                "offline_fixture"
+            },
             if simulated_surface {
                 " note=synthetic_pixels_not_captured"
             } else {
@@ -147,7 +151,10 @@ pub fn firewall_selftest() -> FirewallReport {
         lines.retain(|line| line != &target);
         lines.join("\n")
     };
-    cases.push(case_from("missing_step_refused", evaluate(&missing_step, &samples)));
+    cases.push(case_from(
+        "missing_step_refused",
+        evaluate(&missing_step, &samples),
+    ));
 
     let duplicate_step = {
         let mut lines = synthetic_trace_lines(false);
@@ -157,7 +164,10 @@ pub fn firewall_selftest() -> FirewallReport {
         }
         lines.join("\n")
     };
-    cases.push(case_from("duplicate_step_refused", evaluate(&duplicate_step, &samples)));
+    cases.push(case_from(
+        "duplicate_step_refused",
+        evaluate(&duplicate_step, &samples),
+    ));
 
     let mut truncated = synthetic_trace_lines(false);
     truncated.retain(|line| line.as_str() != MARK_END);
@@ -167,7 +177,10 @@ pub fn firewall_selftest() -> FirewallReport {
     ));
 
     let unsupported = format!("{MARK_BEGIN}\n{MARK_UNSUPPORTED}\n{MARK_END}");
-    cases.push(case_from("unsupported_refused", evaluate(&unsupported, &samples)));
+    cases.push(case_from(
+        "unsupported_refused",
+        evaluate(&unsupported, &samples),
+    ));
 
     cases.push(case_from("no_samples_refused", evaluate(&good, &[])));
 

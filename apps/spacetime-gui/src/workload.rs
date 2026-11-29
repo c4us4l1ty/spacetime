@@ -60,7 +60,9 @@ fn sample(at_ms: u64, surface: &str) {
 /// Run the protocol and print it in the shared grammar. Returns the process exit code.
 pub fn run(options: &WorkloadOptions) -> i32 {
     let started = Instant::now();
-    emit(&format!("# Spacetime native workload protocol v{PROTOCOL_VERSION}"));
+    emit(&format!(
+        "# Spacetime native workload protocol v{PROTOCOL_VERSION}"
+    ));
     emit(&format!("# steps={STEP_COUNT}"));
     for line in spacetime_ctl::spacetime_bench::workload::WORKLOAD_TEXT.lines() {
         emit(&format!("# {line}"));

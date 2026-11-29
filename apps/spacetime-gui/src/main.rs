@@ -293,10 +293,7 @@ impl WorkspaceApp {
 
     /// True when the AI surface has a still available for the human to look at.
     pub fn bench_ai_snapshot_present(&self) -> bool {
-        self.surface_broker
-            .reader()
-            .active_frame(AI_TAB)
-            .is_some()
+        self.surface_broker.reader().active_frame(AI_TAB).is_some()
             || self
                 .surface_broker
                 .reader()
@@ -639,7 +636,12 @@ impl eframe::App for WorkspaceApp {
 
         if self.first_paint_ms.is_none() {
             // The tab strip is the first usable workspace tile; its first frame is the boundary.
-            self.first_paint_ms = Some(self.process_start.elapsed().as_millis().min(u64::MAX as u128) as u64);
+            self.first_paint_ms = Some(
+                self.process_start
+                    .elapsed()
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64,
+            );
         }
 
         let mut switch_target: Option<String> = None;

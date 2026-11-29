@@ -255,7 +255,11 @@ pub fn interpret_run(
     if samples.is_empty() {
         return Err(WorkloadRejection::NoTraceSamples);
     }
-    let peak_rss_kb = samples.iter().map(|sample| sample.rss_kb).max().unwrap_or(0);
+    let peak_rss_kb = samples
+        .iter()
+        .map(|sample| sample.rss_kb)
+        .max()
+        .unwrap_or(0);
     let boot_ms = samples
         .iter()
         .find_map(|sample| sample.boot_ms)

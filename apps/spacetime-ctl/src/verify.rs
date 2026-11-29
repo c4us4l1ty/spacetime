@@ -18,10 +18,10 @@ use crate::{
 };
 use serde_json::Value;
 use spacetime_bench::econbench::{verify_task_case_with_candidate, CandidateVariant};
+use spacetime_bench::economy::{MockEconomy, TransferOutcome};
 use spacetime_bench::hostclass::detect_host_class;
 use spacetime_bench::simulate::{accept_host_label, firewall_selftest, refused_host_markers};
-use spacetime_bench::workload::{parse_trace_stream, STEP_COUNT, PROTOCOL_VERSION};
-use spacetime_bench::economy::{MockEconomy, TransferOutcome};
+use spacetime_bench::workload::{parse_trace_stream, PROTOCOL_VERSION, STEP_COUNT};
 use spacetime_bench::{
     baseline_profile, baseline_toml, evaluate_provenance_gate, profile_by_id, resource_gate,
     resource_gate_intake, target_profiles, ProfileRole, ProvenanceGateStatus, ResourceGateIntake,
@@ -2015,7 +2015,10 @@ fn check_egress_airlock_and_distillation(root: &TempRoot) -> Result<String> {
 /// accepted *by the parser only*, and that this run cannot launder CI into the 4 GB baseline.
 fn check_workload_protocol(root: &TempRoot) -> Result<String> {
     let report = firewall_selftest();
-    ensure(report.ok(), "workload firewall self-test is not self-consistent")?;
+    ensure(
+        report.ok(),
+        "workload firewall self-test is not self-consistent",
+    )?;
     ensure(
         report.protocol_version == PROTOCOL_VERSION && report.step_count == STEP_COUNT,
         "workload protocol constants drifted from the report",
@@ -2170,9 +2173,7 @@ fn render_report(gates: &[Gate], intake: &ResourceGateIntake) -> String {
     out.push_str("synthetic_operator_population = true\n");
     out.push_str("real_operator_study = \"unmeasured\"\n");
     out.push_str("resource_gate_evaluator = \"unmeasured_fail_pass_self_test\"\n");
-    out.push_str(&format!(
-        "native_workload_protocol = {PROTOCOL_VERSION}\n"
-    ));
+    out.push_str(&format!("native_workload_protocol = {PROTOCOL_VERSION}\n"));
     out.push_str(&format!("native_workload_steps = {STEP_COUNT}\n"));
     out.push_str("native_workload_simulation_is_measurement = false\n");
     out.push_str("cli_input_validation = \"bounded\"\n");

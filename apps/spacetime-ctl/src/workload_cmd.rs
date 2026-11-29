@@ -182,7 +182,11 @@ fn cmd_interpret(args: &[String]) -> Result<()> {
             "--host-label" => host_label = Some(value.clone()),
             "--profile" => profile = Some(value.clone()),
             "--out" => out = Some(value.clone()),
-            _ => return Err(SpacetimeError::new(format!("unknown workload flag: {name}"))),
+            _ => {
+                return Err(SpacetimeError::new(format!(
+                    "unknown workload flag: {name}"
+                )))
+            }
         }
         index += 2;
     }
@@ -197,7 +201,10 @@ fn cmd_interpret(args: &[String]) -> Result<()> {
     let host = detect_host_class();
 
     println!("trace={trace}");
-    println!("trace_digest=sha256:{}", spacetime_types::sha256_hex(trace_text.as_bytes()));
+    println!(
+        "trace_digest=sha256:{}",
+        spacetime_types::sha256_hex(trace_text.as_bytes())
+    );
     println!("steps_seen={}/{}", run.steps_seen.len(), STEP_COUNT);
     println!("samples={}", samples.len());
     println!("this_host={}", host.summary());
