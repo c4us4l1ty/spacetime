@@ -1,7 +1,8 @@
 //! CLI supervisor for Spacetime (Blocks 1-12 offline slices).
 
 use spacetime_bench::{
-    baseline_profile, baseline_toml, bounded_resource_gate,
+    hostclass::{detect_host_class, HostClass}, baseline_profile, baseline_toml,
+    bounded_resource_gate,
     evaluate_provenance_gate_with_attestation, target_profiles, ProvenanceGateStatus,
     ResourceGateStatus,
 };
@@ -849,11 +850,22 @@ fn cmd_machine_gate(args: &[String]) -> Result<()> {
         );
         let gate = bounded_resource_gate(Some(Path::new(&measurement)))?;
         let (gate_label, evaluator_label) = machine_gate_labels(gate.status);
+        // The pure verifier answers "are these signatures real and do they cover this bundle?".
+        // The release gate also asks "was this decided on the recorded physical machine?", and a
+        // virtual, containerized, or CI host can never satisfy that second question.
+        let host = detect_host_class();
+        let ci_marker = ci_marker_present();
+        let release = release_label_for_host(eval.status, &host, ci_marker);
+        println!(
+            "attesting_host={} ci_marker={}",
+            if host.virtualized { "virtual" } else { "physical_or_unknown" },
+            ci_marker
+        );
         println!(
             "resource_gate={} evaluator={} release_gate={} target_profile={} baseline_target_profile={} provenance_gate={} attestation={} measurement_count={}",
             gate_label,
             evaluator_label,
-            release_gate_label(&eval.status),
+            release,
             gate.target_profile,
             gate.baseline_profile,
             eval.status.as_str(),
@@ -875,6 +887,18 @@ fn cmd_machine_gate(args: &[String]) -> Result<()> {
         }
         for reason in gate.reasons.iter().chain(eval.reasons.iter()) {
             println!("reason={reason}");
+        }
+        if release == "unmeasured_virtual_host" || release == "unmeasured_ci_host" {
+            println!(
+                "reason=the attesting process is not the recorded physical machine \
+                 ({}, ci_marker={}); signatures can be verified here but a release gate cannot be \
+                 claimed",
+                host.summary(),
+                ci_marker
+            );
+            return Err(SpacetimeError::new(
+                "release gate withheld: the attesting process is not on the recorded physical host",
+            ));
         }
         apply_release_gate(eval.status)?;
         if gate.status == ResourceGateStatus::Fail {
@@ -932,9 +956,55 @@ fn cmd_machine_profiles(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Signatures answer "is this record real?"; release answers "was the decision made on the
+/// recorded physical machine?". A virtualized or containerized process can pass the first and
+/// never the second. Only the verified state is downgraded, so every other label keeps telling the
+/// truth about *why* it was withheld rather than blaming the host for something that did not
+/// happen. Taking the host class as an argument keeps this testable on any machine.
+pub(crate) fn release_label_for_host(
+    status: ProvenanceGateStatus,
+    host: &HostClass,
+    ci_marker: bool,
+) -> &'static str {
+    release_label_for_attesting_host(status, host.virtualized, ci_marker)
+}
+
+/// The rule itself, free of host probing so it can be tested from any machine — including a CI
+/// runner, where probing would report "virtual" and leave the physical branch untested.
+///
+/// Two independent signals guard the release gate. Virtualization detection can be fooled by a
+/// bare-metal runner that hides hypervisor breadcrumbs; the `CI` marker catches that accident. Both
+/// must be absent before a verified chain becomes a release. Neither is a boundary — a determined
+/// operator signs on the real potato and moves the files — which is why the signature and the host
+/// class are only two of several checks in the chain.
+pub(crate) fn release_label_for_attesting_host(
+    status: ProvenanceGateStatus,
+    virtualized: bool,
+    ci_marker: bool,
+) -> &'static str {
+    if status != ProvenanceGateStatus::VerifiedTarget4Gb {
+        return release_gate_label(status);
+    }
+    if virtualized {
+        "unmeasured_virtual_host"
+    } else if ci_marker {
+        "unmeasured_ci_host"
+    } else {
+        "measured_target_4gb"
+    }
+}
+
+/// True when the process believes it is running under continuous integration. Read once so the
+/// report and the decision cannot disagree.
+pub(crate) fn ci_marker_present() -> bool {
+    ["CI", "GITHUB_ACTIONS", "BUILDKITE", "GITLAB_CI"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
 /// The release gate is the only field that can become `measured`, and it needs an accepted
 /// measurement shape *and* an accepted attestation. Anything less stays unmeasured or rejected.
-fn release_gate_label(status: &ProvenanceGateStatus) -> &'static str {
+pub(crate) fn release_gate_label(status: ProvenanceGateStatus) -> &'static str {
     match status {
         ProvenanceGateStatus::VerifiedTarget4Gb => "measured_target_4gb",
         ProvenanceGateStatus::VerifiedOptionalProfileBaselinePending => {

@@ -106,6 +106,12 @@ virtual machines. Without that rule, a CI run would produce a perfect-looking tr
 thing standing between it and a false release claim would be somebody remembering not to use it.
 Now the tool says no, with a reason, on its own.
 
+The same question comes up one step later, at `machine gate --attestation`: a signed chain can be
+genuine and still not be a release. The gate therefore prints `attesting_host=` and `ci_marker=`
+alongside the verdict, and withholds the release as `unmeasured_virtual_host` or
+`unmeasured_ci_host` when the process that is asking is not the recorded physical machine. A
+verified chain on your laptop is real attribution, not a measurement.
+
 ## Verify the instrument before trusting it
 
 ```sh

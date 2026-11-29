@@ -14,7 +14,7 @@ use crate::{
     adversarial_report, cmd_crucible_adversarial, cmd_crucible_differential,
     cmd_crucible_false_pass, cmd_crucible_fixture_population, cmd_crucible_population,
     cmd_crucible_verify, cmd_machine_gate, crucible_inputs, fixture_population_report,
-    panel_resolution_for_task, run_task, state_path,
+    panel_resolution_for_task, release_gate_label, run_task, state_path,
 };
 use serde_json::Value;
 use spacetime_bench::econbench::{verify_task_case_with_candidate, CandidateVariant};
@@ -1695,9 +1695,48 @@ fn check_provenance_gate_contract(root: &TempRoot) -> Result<String> {
         "a chain for a different measurement was accepted",
     )?;
 
+    // Verification is about signatures; release is about where the decision was made. The rule is
+    // exercised through its pure form on purpose: this test runs on CI, where probing the real host
+    // would report "virtual" and leave the physical branch untested.
+    let release = crate::release_label_for_attesting_host;
+    ensure(
+        release(ProvenanceGateStatus::VerifiedTarget4Gb, false, false) == "measured_target_4gb",
+        "a physical host lost the measured release gate it earned",
+    )?;
+    ensure(
+        release(ProvenanceGateStatus::VerifiedTarget4Gb, true, false)
+            == "unmeasured_virtual_host",
+        "a virtual host was allowed to claim a measured release gate",
+    )?;
+    // Virtualization detection can miss a bare-metal runner, so CI identity is a second, separate
+    // reason to withhold, and it must name itself as such.
+    ensure(
+        release(ProvenanceGateStatus::VerifiedTarget4Gb, false, true) == "unmeasured_ci_host",
+        "a CI host was allowed to claim a measured release gate",
+    )?;
+    ensure(
+        release(ProvenanceGateStatus::VerifiedTarget4Gb, true, true) == "unmeasured_virtual_host",
+        "a host that is both virtual and CI lost the more specific reason",
+    )?;
+    // The withholding is specific to the verified state: unsigned and rejected bundles keep their
+    // own labels regardless of host class, so the reason shown to a human stays accurate.
+    for status in [
+        ProvenanceGateStatus::VerifiedOptionalProfileBaselinePending,
+        ProvenanceGateStatus::Rejected,
+        ProvenanceGateStatus::Unmeasured,
+    ] {
+        for (virtualized, ci) in [(true, false), (false, true), (true, true)] {
+            ensure(
+                release(status, virtualized, ci) == crate::release_gate_label(status),
+                "host class changed the label of a bundle that was never verified",
+            )?;
+        }
+    }
+
     Ok(
         "unmeasured_default=true ci_rejected=true shape_only_unsigned=true \
-        signed_verified=true forged_rejected=true mismatched_bundle_rejected=true"
+        signed_verified=true forged_rejected=true mismatched_bundle_rejected=true \
+        virtual_host_cannot_release=true"
             .to_string(),
     )
 }

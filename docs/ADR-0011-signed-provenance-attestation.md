@@ -78,15 +78,43 @@ change; the payload, the field list, and the CLI stay the same.
 | + valid attestation | `measured_target_4gb` | Two distinct keys signed all thirteen fields, and the bundle matches |
 | + forged or mismatched attestation | `rejected` | Non-zero exit |
 
+## Where the release gate is decided
+
+A verified chain answers "are these signatures real, and do they cover *this* bundle?". It does not
+answer "was the decision made on the recorded physical machine?". Those are different questions and
+they have different guards, in `release_label_for_attesting_host`:
+
+| Signal | Label when a chain verifies | Why |
+| --- | --- | --- |
+| virtualized or containerized host | `unmeasured_virtual_host` | The 4 GB baseline is a physical box; a VM can look identical from inside `/proc` |
+| `CI` marker in the environment | `unmeasured_ci_host` | Detection can miss a bare-metal runner; CI identity catches the accident |
+| neither | `measured_target_4gb` | Only here may the release gate be claimed |
+
+Only the verified state is downgraded. Unsigned, pending and rejected bundles keep their own labels
+regardless of host class, so the reason a human reads is always the reason that actually applied.
+
+This is an accident guard, not a boundary. An operator can sign on the potato and copy the files, and
+that is by design: the trust comes from the out-of-band record and a reviewer, never from the box
+that happens to be running the check. What the guard prevents is the specific failure this project
+has to avoid — a CI run or a developer VM quietly minting `measured_target_4gb`.
+
+Because the verifier stays pure, every remaining branch is exercised on CI through
+`release_label_for_attesting_host`: physical, virtual, CI, both, and each non-verified status. Probing
+the real host inside that test would have reported "virtual" on the runner and left the physical
+branch untested — the same class of gap the signed chain was built to close.
+
 ## Verification
 
 - `cargo test`: 6 unit tests in `attest`, 4 in `provenance_cmd`, covering modular exponentiation
   against known values, primality near the fixture primes, a full sign/verify round trip, rejection
   of the same-key case, rejection of a missing field, rejection of every individually tampered
   field, forged signatures, and payload stability.
-- `provenance_gate_contract` (verify gate 38) now asserts four outcomes: shape-only with no
-  attestation, a signed chain that verifies, a forged signature that is rejected, and a validly
-  signed chain for a *different* measurement that is rejected.
+- `provenance_gate_contract` (verify gate 38) now asserts: shape-only with no attestation, a signed
+  chain that verifies, a forged signature that is rejected, a validly signed chain for a *different*
+  measurement that is rejected, and the four host-class release outcomes above.
+- CI additionally builds a fully signed chain from a Python mirror of the fold, verifies it, flips
+  one signed field and requires rejection, then runs the gate and requires that a signed chain on a
+  CI host is withheld from release with the reason printed.
 - CI runs `provenance keygen`, checks the probe round-trip, and confirms a blank template cannot
   verify — the failure mode that matters if signature checking ever regresses.
 
