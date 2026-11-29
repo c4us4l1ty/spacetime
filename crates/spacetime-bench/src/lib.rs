@@ -398,11 +398,27 @@ pub enum ProvenanceGateStatus {
 }
 
 impl ProvenanceGateStatus {
-    pub fn as_str(&self) -> &'static str {
+    /// The release label. Reaching `measured_*` requires both a verified record *and* an attesting
+    /// host that is allowed to make the claim, so this is not what an evidence field should print.
+    pub fn release_label(&self) -> &'static str {
         match self {
             Self::Unmeasured => "unmeasured_target_4gb",
             Self::VerifiedTarget4Gb => "measured_target_4gb",
             Self::VerifiedOptionalProfileBaselinePending => "measured_optional_baseline_pending",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    /// What the *evidence* is, independent of who is asking. A genuine signed record verified on a
+    /// CI runner is `verified_target_4gb`: the signatures hold. Whether that becomes a release is a
+    /// separate question answered by the host rule, and the two must never be reported as one value.
+    pub fn evidence_label(&self) -> &'static str {
+        match self {
+            Self::Unmeasured => "unmeasured_target_4gb",
+            Self::VerifiedTarget4Gb => "verified_target_4gb",
+            Self::VerifiedOptionalProfileBaselinePending => {
+                "verified_optional_baseline_pending"
+            }
             Self::Rejected => "rejected",
         }
     }
@@ -1231,7 +1247,8 @@ mod tests {
             evaluate_provenance_gate(Some(meas_path.as_path()), Some(ok_prov_path.as_path()));
         let _ = fs::remove_file(&ok_prov_path);
         assert_eq!(verified.status, ProvenanceGateStatus::VerifiedTarget4Gb);
-        assert_eq!(verified.status.as_str(), "measured_target_4gb");
+        assert_eq!(verified.status.evidence_label(), "verified_target_4gb");
+        assert_eq!(verified.status.release_label(), "measured_target_4gb");
 
         // 16 GB machine pretending to be 4gb_potato must be rejected.
         let bad_ram_s = ok_prov_text.replace("installed_ram_mb=4096", "installed_ram_mb=16384");

@@ -787,7 +787,7 @@ fn cmd_machine_provenance(args: &[String]) -> Result<()> {
     );
     println!(
         "provenance_gate={} target_profile={} measurement_digest={} provenance_digest={}",
-        eval.status.as_str(),
+        eval.status.evidence_label(),
         eval.target_profile,
         eval.measurement_digest,
         eval.provenance_digest
@@ -872,7 +872,7 @@ fn cmd_machine_gate(args: &[String]) -> Result<()> {
             release,
             gate.target_profile,
             gate.baseline_profile,
-            eval.status.as_str(),
+            eval.status.evidence_label(),
             if eval.attestation.is_some() {
                 "verified"
             } else {
