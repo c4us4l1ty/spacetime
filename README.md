@@ -186,6 +186,11 @@ differential limits to 1,000,000–10,000,000, and missing optional flag values 
 action allow-list enforces capability fields; the shim is **not** a kernel sandbox or complete
 boundary. `machine profiles` lists explicit registered targets; `4gb_potato` is the mandatory
 release baseline, while `8gb_reference` and `16gb_developer` are optional and additive.
+The native workload protocol and its sampler (`bench/workload/sample.py`, `spacetime-ctl workload
+plan|interpret|selftest`, `spacetime-gui --bench-workload`) measure the mixed workspace and refuse a
+trace from a CI, virtual, containerized, or simulated-surface host; see
+`docs/WORKLOAD-MEASUREMENT-RUNBOOK.md`. None of it changes `resource_gate = "unmeasured_target_4gb"`
+until a physical target run is reviewed out of band.
 `machine gate` stays unmeasured until real per-profile evidence and accepted out-of-band provenance
 exist; CI/synthetic host labels are rejected.
 `bench/taskpack/` holds twenty seeded candidate workspaces — seven planted-invariant wallet tasks,

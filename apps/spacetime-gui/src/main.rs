@@ -9,6 +9,8 @@
 //! - Irreversible actions (e.g. `publish_video`) enter the Ring -3 human blocker queue instead of
 //!   executing autonomously.
 
+mod workload;
+
 use eframe::egui;
 use spacetime_ctl::security::{HostVault, RingMinus3Policy};
 use spacetime_ctl::spacetime_exec::governor::{GovernorPolicy, GovernorSample, ResourceGovernor};
@@ -27,6 +29,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Fully isolated, tabbed mixed-workspace shell.
+pub const HUMAN_TAB: &str = "ws-human-terminal";
+pub const AI_TAB: &str = "ws-ai-upload";
 
 struct Session {
     child: Child,
@@ -146,6 +152,10 @@ impl Drop for Session {
 }
 
 struct WorkspaceApp {
+    /// Captured before any framework work so `boot_ms` covers process start -> first usable tile.
+    process_start: Instant,
+    /// Set when the first frame has actually painted a usable workspace tile.
+    first_paint_ms: Option<u64>,
     kernel: String,
     busybox: String,
     app: String,
@@ -217,6 +227,8 @@ impl Default for WorkspaceApp {
         let cached_semantic_view = surface_broker.cortex_semantic_view("ws-ai-upload").ok();
 
         Self {
+            process_start: Instant::now(),
+            first_paint_ms: None,
             kernel: default_kernel().unwrap_or_default(),
             busybox: default_busybox().unwrap_or_default(),
             app: String::new(),
@@ -246,7 +258,76 @@ impl Default for WorkspaceApp {
     }
 }
 
+/// RSS of this process in KiB, used by the workload sampler.
+pub fn rss_kb() -> Option<u64> {
+    ResourceGovernor::sample_current_process_rss_kb()
+}
+
 impl WorkspaceApp {
+    /// Read-only access to the active tab id, for the workload driver.
+    pub fn active_tab_id(&self) -> &str {
+        &self.active_tab
+    }
+
+    /// First-paint latency, once a window has painted a usable tile.
+    pub fn first_paint_ms(&self) -> Option<u64> {
+        self.first_paint_ms
+    }
+
+    /// Drive one AI action turn. Same code path the window uses.
+    pub fn bench_advance_ai_step(&mut self) {
+        self.advance_ai_upload_step();
+    }
+
+    /// True when the hidden AI tab is still `Running` and not `Rendering`.
+    pub fn bench_hidden_ai_keeps_running(&self) -> bool {
+        let reader = self.surface_broker.reader();
+        let ai = reader.descriptor(AI_TAB).map(|d| d.liveness);
+        ai == Some(LivenessState::Running) && reader.rendering_count() <= 1
+    }
+
+    /// Switch the active tab, exactly as a click would.
+    pub fn bench_switch_tab(&mut self, workspace_id: &str) {
+        self.switch_tab(workspace_id);
+    }
+
+    /// True when the AI surface has a still available for the human to look at.
+    pub fn bench_ai_snapshot_present(&self) -> bool {
+        self.surface_broker
+            .reader()
+            .active_frame(AI_TAB)
+            .is_some()
+            || self
+                .surface_broker
+                .reader()
+                .descriptor(AI_TAB)
+                .is_some_and(|d| d.liveness == LivenessState::Rendering)
+    }
+
+    /// Queue an irreversible publish through the Ring -3 policy. Returns true if queued.
+    pub fn bench_queue_publish_blocker(&mut self) -> bool {
+        let before = self.blockers.len();
+        // Two AI turns reach the publish branch (step 0/1 advance, then the irreversible effect).
+        self.advance_ai_upload_step();
+        self.advance_ai_upload_step();
+        self.blockers.len() > before
+    }
+
+    /// Resolve the first pending blocker as a human would. Returns true on transition.
+    pub fn bench_resolve_first_blocker(&mut self, approve: bool) -> bool {
+        let pending = self
+            .blockers
+            .iter()
+            .position(|blocker| blocker.status == BlockerStatus::Pending);
+        match pending {
+            Some(index) => {
+                self.resolve_blocker(index, approve);
+                self.blockers[index].status != BlockerStatus::Pending
+            }
+            None => false,
+        }
+    }
+
     fn refresh_cached_rss(&mut self) -> u64 {
         let sampled = ResourceGovernor::sample_current_process_rss_kb();
         self.cached_rss_label = sampled
@@ -556,6 +637,11 @@ impl eframe::App for WorkspaceApp {
             self.sync_snapshot_texture(context);
         }
 
+        if self.first_paint_ms.is_none() {
+            // The tab strip is the first usable workspace tile; its first frame is the boundary.
+            self.first_paint_ms = Some(self.process_start.elapsed().as_millis().min(u64::MAX as u128) as u64);
+        }
+
         let mut switch_target: Option<String> = None;
         egui::TopBottomPanel::top("mixed_workspace_tabs").show(context, |ui| {
             ui.horizontal(|ui| {
@@ -813,6 +899,13 @@ impl eframe::App for WorkspaceApp {
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--bench-workload") {
+        let simulated = args.iter().any(|arg| arg == "--simulated-surface");
+        let options = workload::WorkloadOptions {
+            simulated_surface: simulated,
+        };
+        std::process::exit(workload::run(&options));
+    }
     if args.first().map(String::as_str) == Some("--worker") {
         if let Err(error) = spacetime_ctl::run(&args[1..]) {
             eprintln!("error: {error}");

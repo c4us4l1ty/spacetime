@@ -247,7 +247,7 @@ jobs:
           grep -q 'atomic=true overdraft_rejected=true idempotent=true hash_chain=verified' target/verify.toml
           grep -q 'name = "block1_happy"' target/verify.toml
           grep -q 'name = "crucible_flaky_family"' target/verify.toml
-          grep -q '^gates = 40$' target/verify.toml
+          grep -q '^gates = 41$' target/verify.toml
           grep -q 'name = "determinism_controls"' target/verify.toml
           grep -q 'name = "capability_enforcement"' target/verify.toml
           grep -q 'name = "cli_input_validation"' target/verify.toml
@@ -296,6 +296,11 @@ jobs:
           grep -q 'name = "quarantine_autopsy_and_leak_audit"' target/verify.toml
           grep -q 'name = "wavefunction_cas_branch_export"' target/verify.toml
           grep -q 'name = "egress_airlock_and_distillation"' target/verify.toml
+          grep -q 'name = "native_workload_protocol_and_firewall"' target/verify.toml
+          grep -q 'synthetic_surface=refused' target/verify.toml
+          grep -q '^native_workload_protocol = 1$' target/verify.toml
+          grep -q '^native_workload_steps = 7$' target/verify.toml
+          grep -q '^native_workload_simulation_is_measurement = false$' target/verify.toml
 
       - name: Blocks 4-12 offline CLI smoke
         run: |
@@ -329,7 +334,7 @@ jobs:
           cargo run --release --locked -p spacetime-ctl -- verify --out target/verify-ci-host.toml --measurement target/ci-host.measurement > target/verify-ci-host.stdout
           cat target/verify-ci-host.toml
           grep -q '^status = "pass"$' target/verify-ci-host.toml
-          grep -q '^gates = 40$' target/verify-ci-host.toml
+          grep -q '^gates = 41$' target/verify-ci-host.toml
           grep -q '^measurement_intake = "evaluated"$' target/verify-ci-host.toml
           grep -q '^measurement_evaluator = "unmeasured"$' target/verify-ci-host.toml
           grep -q '^resource_gate = "unmeasured_target_4gb"$' target/verify-ci-host.toml
@@ -362,7 +367,7 @@ jobs:
           ! cargo run --release --locked -p spacetime-ctl -- machine gate --measurement target/duplicate-host.measurement
           printf 'schema_version=1\ntarget_profile=8gb_reference\nmeasurement_host=public-target-lab\npeak_rss_kb=6000000\nboot_ms=900\ntab_switch_ms=900\ncpu_percent=80\n' > target/public-profile.measurement
           cargo run --release --locked -p spacetime-ctl -- verify --out target/verify-public.toml --measurement target/public-profile.measurement > target/verify-public.stdout
-          grep -q '^gates = 40$' target/verify-public.toml
+          grep -q '^gates = 41$' target/verify-public.toml
           grep -q '^target_profile = "8gb_reference"$' target/verify-public.toml
           grep -q '^baseline_target_profile = "4gb_potato"$' target/verify-public.toml
           grep -q '^target_profile_registry = 3$' target/verify-public.toml
@@ -388,6 +393,37 @@ jobs:
           grep -q '^4gb_potato' target/target-profiles.txt
           grep -q '^8gb_reference' target/target-profiles.txt
           grep -q '^16gb_developer' target/target-profiles.txt
+
+      - name: Native workload protocol and sampler
+        run: |
+          cargo build --release --locked -p spacetime-gui -p spacetime-ctl
+          target/release/spacetime-ctl workload plan > target/workload-plan.txt
+          cat target/workload-plan.txt
+          grep -q '^workload_protocol_version=1$' target/workload-plan.txt
+          grep -q '^workload_steps=7$' target/workload-plan.txt
+          grep -q '^gate=unmeasured$' target/workload-plan.txt
+          grep -q '^simulation_is_not_measurement=true$' target/workload-plan.txt
+          target/release/spacetime-ctl workload selftest > target/workload-selftest.txt
+          cat target/workload-selftest.txt
+          grep -q 'case=synthetic_surface_refused result=refuse' target/workload-selftest.txt
+          grep -q 'case=complete_trace result=accept' target/workload-selftest.txt
+          grep -q 'refused=6' target/workload-selftest.txt
+          # The real protocol executes inline, with no window, on this CI host.
+          python3 bench/workload/sample.py --out target/ci-workload.trace -- \
+            target/release/spacetime-gui --bench-workload
+          grep -q 'SPACETIME-WORKLOAD-BEGIN' target/ci-workload.trace
+          grep -q 'SPACETIME-WORKLOAD-STEP 7/7 steady' target/ci-workload.trace
+          grep -q 'SPACETIME-WORKLOAD-END' target/ci-workload.trace
+          grep -q 'mode=headless' target/ci-workload.trace
+          # A simulated surface is refused by the interpreter even with a plausible host label.
+          target/release/spacetime-gui --bench-workload --simulated-surface > target/sim-workload.trace
+          ! target/release/spacetime-ctl workload interpret --trace target/sim-workload.trace --host-label potato-lab
+          # A real trace from this CI host is refused because CI is not a recorded target.
+          ! target/release/spacetime-ctl workload interpret --trace target/ci-workload.trace --host-label ci_host_bench > target/workload-ci-refused.txt
+          cat target/workload-ci-refused.txt
+          grep -q 'accepted=false' target/workload-ci-refused.txt
+          grep -q '^gate=unmeasured$' target/workload-ci-refused.txt
+          python3 bench/workload/test_sample.py
           test -f bench/targets/profiles.tsv
           test -f bench/measurements/PROVENANCE-TEMPLATE.md
           grep -q 'out of band' bench/measurements/PROVENANCE-TEMPLATE.md

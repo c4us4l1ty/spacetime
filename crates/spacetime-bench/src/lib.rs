@@ -7,6 +7,9 @@
 
 pub mod econbench;
 pub mod economy;
+pub mod hostclass;
+pub mod simulate;
+pub mod workload;
 
 use spacetime_types::{sha256_hex, Result, SpacetimeError};
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,7 +127,7 @@ const MEASUREMENT_KEYS: [&str; 7] = [
     "cpu_percent",
 ];
 
-const NON_TARGET_HOST_MARKERS: [&str; 7] = [
+pub(crate) const NON_TARGET_HOST_MARKERS: [&str; 7] = [
     "github",
     "actions",
     "runner",

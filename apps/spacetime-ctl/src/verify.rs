@@ -18,6 +18,9 @@ use crate::{
 };
 use serde_json::Value;
 use spacetime_bench::econbench::{verify_task_case_with_candidate, CandidateVariant};
+use spacetime_bench::hostclass::detect_host_class;
+use spacetime_bench::simulate::{accept_host_label, firewall_selftest, refused_host_markers};
+use spacetime_bench::workload::{parse_trace_stream, STEP_COUNT, PROTOCOL_VERSION};
 use spacetime_bench::economy::{MockEconomy, TransferOutcome};
 use spacetime_bench::{
     baseline_profile, baseline_toml, evaluate_provenance_gate, profile_by_id, resource_gate,
@@ -217,6 +220,9 @@ pub fn cmd_verify_all(args: &[String]) -> Result<()> {
     }));
     gates.push(capture("egress_airlock_and_distillation", || {
         check_egress_airlock_and_distillation(&root)
+    }));
+    gates.push(capture("native_workload_protocol_and_firewall", || {
+        check_workload_protocol(&root)
     }));
 
     let report = render_report(&gates, &intake);
@@ -2002,6 +2008,97 @@ fn check_egress_airlock_and_distillation(root: &TempRoot) -> Result<String> {
     Ok("egress_guarded=true airlock_one_shot=true drift_quarantine=true".to_string())
 }
 
+/// Gate 41: the native workload protocol and its provenance firewall.
+///
+/// This proves the instrument, not the machine. It checks that the protocol is complete, that every
+/// malformed or simulated trace is refused with a reason, that a well-formed synthetic trace is
+/// accepted *by the parser only*, and that this run cannot launder CI into the 4 GB baseline.
+fn check_workload_protocol(root: &TempRoot) -> Result<String> {
+    let report = firewall_selftest();
+    ensure(report.ok(), "workload firewall self-test is not self-consistent")?;
+    ensure(
+        report.protocol_version == PROTOCOL_VERSION && report.step_count == STEP_COUNT,
+        "workload protocol constants drifted from the report",
+    )?;
+    for case in &report.cases {
+        ensure(
+            !case.reason.trim().is_empty(),
+            format!("workload case {} has no reason", case.name),
+        )?;
+    }
+    let refused: Vec<&str> = report
+        .cases
+        .iter()
+        .filter(|case| !case.accepted)
+        .map(|case| case.name)
+        .collect();
+    for required in [
+        "synthetic_surface_refused",
+        "missing_step_refused",
+        "duplicate_step_refused",
+        "missing_end_refused",
+        "unsupported_refused",
+        "no_samples_refused",
+    ] {
+        ensure(
+            refused.contains(&required),
+            format!("workload firewall stopped refusing {required}"),
+        )?;
+    }
+
+    // A trace file captured through the CLI path must interpret identically.
+    let trace = root.join("workload-trace.txt");
+    let mut lines = vec![
+        "# synthetic trace for the verify gate; never evidence".to_string(),
+        "SPACETIME-WORKLOAD-BEGIN".to_string(),
+    ];
+    for step in spacetime_bench::workload::workload_steps() {
+        lines.push(spacetime_bench::workload::step_marker(step));
+        lines.push(format!(
+            "SPACETIME-WORKLOAD-SAMPLE at_ms={} rss_kb={} surface=real",
+            step.index as u64 * 50,
+            100_000 + step.index as u64 * 1_000
+        ));
+    }
+    lines.push("SPACETIME-WORKLOAD-END".to_string());
+    let text = lines.join("\n");
+    fs::write(&trace, &text)?;
+    let parsed = parse_trace_stream(&fs::read_to_string(&trace)?);
+    ensure(
+        parsed.complete(),
+        "well-formed trace file did not parse as complete",
+    )?;
+
+    // Host labels: the CI box and every marker must be refused, a plausible lab label allowed.
+    for marker in refused_host_markers() {
+        let label = format!("box-{marker}-1");
+        ensure(
+            accept_host_label(&label).is_err(),
+            format!("host label '{label}' was accepted"),
+        )?;
+    }
+    ensure(
+        accept_host_label("potato-lab").is_ok(),
+        "a plausible target label was refused",
+    )?;
+
+    let host = detect_host_class();
+    let host_note = if host.virtualized {
+        "this_run_host=virtual (evidence refused by design)"
+    } else {
+        "this_run_host=physical_or_unknown"
+    };
+
+    Ok(format!(
+        "protocol={PROTOCOL_VERSION} steps={STEP_COUNT} cases={} refused={} accepted={} \
+         synthetic_surface=refused non_target_labels=refused {}",
+        report.cases.len(),
+        report.refused,
+        report.accepted,
+        host_note
+    ))
+}
+
 fn render_report(gates: &[Gate], intake: &ResourceGateIntake) -> String {
     let failed = gates.iter().filter(|gate| !gate.ok).count();
     let status = if failed == 0 { "pass" } else { "fail" };
@@ -2073,6 +2170,11 @@ fn render_report(gates: &[Gate], intake: &ResourceGateIntake) -> String {
     out.push_str("synthetic_operator_population = true\n");
     out.push_str("real_operator_study = \"unmeasured\"\n");
     out.push_str("resource_gate_evaluator = \"unmeasured_fail_pass_self_test\"\n");
+    out.push_str(&format!(
+        "native_workload_protocol = {PROTOCOL_VERSION}\n"
+    ));
+    out.push_str(&format!("native_workload_steps = {STEP_COUNT}\n"));
+    out.push_str("native_workload_simulation_is_measurement = false\n");
     out.push_str("cli_input_validation = \"bounded\"\n");
     out.push_str("resource_gate_host_validation = true\n");
     for gate in gates {

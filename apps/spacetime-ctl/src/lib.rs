@@ -37,6 +37,7 @@ pub mod security;
 mod space;
 mod taskpack;
 mod verify;
+pub mod workload_cmd;
 pub mod workspace;
 
 const USAGE: &str = r#"spacetime-ctl — Spacetime Supervisor CLI
@@ -130,6 +131,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "audit" => cmd_audit(&args[1..]),
         "space" => space::cmd_space(&args[1..]),
         "machine" => cmd_machine(&args[1..]),
+        "workload" => workload_cmd::cmd_workload(&args[1..]),
         "digest" => {
             if args.len() != 2 {
                 return Err(SpacetimeError::new("usage: digest <text>"));
