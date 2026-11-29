@@ -627,14 +627,16 @@ mod tests {
         fields.remove("trace_sha256");
         let chain = AttestationChain {
             fields,
+            // Valid keys on purpose: the point of this test is the missing field, so the key
+            // validation must not fire first. The signature is garbage and irrelevant.
             operator_key: PublicKey {
                 label: "alice".into(),
-                n_hex: "ffffffffff".into(),
+                n_hex: format!("{:x}", FIXTURE_P * FIXTURE_Q),
                 e: FIXTURE_E,
             },
             reviewer_key: PublicKey {
                 label: "bob".into(),
-                n_hex: "fffffffff1".into(),
+                n_hex: format!("{:x}", 3_000_000_077u64 * 3_000_000_109),
                 e: FIXTURE_E,
             },
             operator_signature: 1,
