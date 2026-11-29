@@ -416,9 +416,7 @@ impl ProvenanceGateStatus {
         match self {
             Self::Unmeasured => "unmeasured_target_4gb",
             Self::VerifiedTarget4Gb => "verified_target_4gb",
-            Self::VerifiedOptionalProfileBaselinePending => {
-                "verified_optional_baseline_pending"
-            }
+            Self::VerifiedOptionalProfileBaselinePending => "verified_optional_baseline_pending",
             Self::Rejected => "rejected",
         }
     }
