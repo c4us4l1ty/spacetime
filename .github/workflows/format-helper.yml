@@ -46,6 +46,8 @@ jobs:
             echo "tree already formatted; nothing to push"
             exit 0
           fi
+          # A push made with GITHUB_TOKEN does not trigger workflows, so the next CI run needs this.
+          echo "format_commit_pushed=true" >> "$GITHUB_STEP_SUMMARY"
           git config user.name "spacetime-fmt-bot"
           git config user.email "fmt-bot@spacetime.local"
           git add -A
