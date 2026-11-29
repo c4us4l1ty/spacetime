@@ -1704,8 +1704,7 @@ fn check_provenance_gate_contract(root: &TempRoot) -> Result<String> {
         "a physical host lost the measured release gate it earned",
     )?;
     ensure(
-        release(ProvenanceGateStatus::VerifiedTarget4Gb, true, false)
-            == "unmeasured_virtual_host",
+        release(ProvenanceGateStatus::VerifiedTarget4Gb, true, false) == "unmeasured_virtual_host",
         "a virtual host was allowed to claim a measured release gate",
     )?;
     // Virtualization detection can miss a bare-metal runner, so CI identity is a second, separate

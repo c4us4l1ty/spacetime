@@ -1,10 +1,10 @@
 //! CLI supervisor for Spacetime (Blocks 1-12 offline slices).
 
 use spacetime_bench::{
-    hostclass::{detect_host_class, HostClass}, baseline_profile, baseline_toml,
-    bounded_resource_gate,
-    evaluate_provenance_gate_with_attestation, target_profiles, ProvenanceGateStatus,
-    ResourceGateStatus,
+    baseline_profile, baseline_toml, bounded_resource_gate,
+    evaluate_provenance_gate_with_attestation,
+    hostclass::{detect_host_class, HostClass},
+    target_profiles, ProvenanceGateStatus, ResourceGateStatus,
 };
 use spacetime_cortex::{Cortex, ScriptedCortex};
 use spacetime_exec::leak_audit::run_leak_audit;
@@ -858,7 +858,11 @@ fn cmd_machine_gate(args: &[String]) -> Result<()> {
         let release = release_label_for_host(eval.status, &host, ci_marker);
         println!(
             "attesting_host={} ci_marker={}",
-            if host.virtualized { "virtual" } else { "physical_or_unknown" },
+            if host.virtualized {
+                "virtual"
+            } else {
+                "physical_or_unknown"
+            },
             ci_marker
         );
         println!(
