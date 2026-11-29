@@ -839,10 +839,11 @@ fn cmd_machine_gate(args: &[String]) -> Result<()> {
             .clone();
         ensure_flag_value("--attestation", &attestation)?;
         let rest = args_without(args, "--attestation");
-        let measurement = optional_flag(&rest, "--measurement")?
-            .ok_or_else(|| SpacetimeError::new("--attestation requires --measurement"))?;
-        let provenance = optional_flag(&rest, "--provenance")?
-            .ok_or_else(|| SpacetimeError::new("--attestation requires --provenance"))?;
+        // All three flags are required together, so one parser owns the whole shape instead of
+        // three single-flag parsers that each reject the other two.
+        let flags = parse_exact_flags(&rest, &["--measurement", "--provenance"])?;
+        let measurement = flags["--measurement"].clone();
+        let provenance = flags["--provenance"].clone();
         let eval = evaluate_provenance_gate_with_attestation(
             Some(Path::new(&measurement)),
             Some(Path::new(&provenance)),
@@ -1382,6 +1383,25 @@ mod tests {
         assert!(validate_operator_count(10_001).is_err());
         assert!(validate_differential_limit(1).is_err());
         assert!(validate_differential_limit(10_000_001).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn attestation_mode_accepts_all_three_flags_in_any_order() -> Result<()> {
+        // Regression: the three-flag branch used single-flag parsers that each rejected the other
+        // two flags, so `machine gate --measurement a --provenance b --attestation c` — the only
+        // shape anyone actually types — failed with "unknown --measurement flag: --provenance".
+        for order in [
+            vec!["--measurement", "m", "--provenance", "p", "--attestation", "a"],
+            vec!["--attestation", "a", "--measurement", "m", "--provenance", "p"],
+            vec!["--provenance", "p", "--attestation", "a", "--measurement", "m"],
+        ] {
+            let args: Vec<String> = order.iter().map(|s| s.to_string()).collect();
+            let rest = args_without(&args, "--attestation");
+            let flags = parse_exact_flags(&rest, &["--measurement", "--provenance"])?;
+            assert_eq!(flags["--measurement"], "m");
+            assert_eq!(flags["--provenance"], "p");
+        }
         Ok(())
     }
 
