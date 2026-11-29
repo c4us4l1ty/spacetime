@@ -1392,9 +1392,30 @@ mod tests {
         // two flags, so `machine gate --measurement a --provenance b --attestation c` — the only
         // shape anyone actually types — failed with "unknown --measurement flag: --provenance".
         for order in [
-            vec!["--measurement", "m", "--provenance", "p", "--attestation", "a"],
-            vec!["--attestation", "a", "--measurement", "m", "--provenance", "p"],
-            vec!["--provenance", "p", "--attestation", "a", "--measurement", "m"],
+            vec![
+                "--measurement",
+                "m",
+                "--provenance",
+                "p",
+                "--attestation",
+                "a",
+            ],
+            vec![
+                "--attestation",
+                "a",
+                "--measurement",
+                "m",
+                "--provenance",
+                "p",
+            ],
+            vec![
+                "--provenance",
+                "p",
+                "--attestation",
+                "a",
+                "--measurement",
+                "m",
+            ],
         ] {
             let args: Vec<String> = order.iter().map(|s| s.to_string()).collect();
             let rest = args_without(&args, "--attestation");
