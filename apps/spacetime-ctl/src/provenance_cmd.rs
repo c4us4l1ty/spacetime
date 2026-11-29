@@ -8,10 +8,10 @@
 //! None of these changes a release gate. `machine gate` and `machine provenance` own that decision,
 //! and a verified chain is only one of the inputs they need.
 
-use crate::spacetime_bench::attest::{is_probable_prime, mod_pow};
 use crate::spacetime_bench::attest::{
-    parse_attestation, render_attestation, rsa_verify, signing_digest, signing_payload,
-    AttestationChain, ChainFailure, PublicKey, CHAIN_SCHEMA_VERSION, SIGNED_FIELDS,
+    is_probable_prime, mod_pow, parse_attestation, render_attestation, rsa_verify, signing_digest,
+    signing_payload, AttestationChain, ChainFailure, PublicKey, CHAIN_DOMAIN, CHAIN_SCHEMA_VERSION,
+    FOLD_MULTIPLIER, FOLD_SEED, MESSAGE_DOMAIN_BITS, SIGNED_FIELDS,
 };
 use spacetime_types::{Result, SpacetimeError};
 use std::collections::BTreeMap;
@@ -96,6 +96,45 @@ fn keypair(p: u64, q: u64) -> Result<KeyPair> {
     Ok(KeyPair { n, e: FIXTURE_E, d })
 }
 
+/// A fixed field set used for the golden digest in `keygen` and in the CI mirror. It is not a
+/// claim about any machine; it exists so two independent implementations can be compared byte for
+/// byte without either of them owning the fixture.
+const GOLDEN_FIELDS_FIXTURE: &str = concat!(
+    "schema_version=1\n",
+    "target_profile=4gb_potato\n",
+    "measurement_host=golden-fixture\n",
+    "measurement_sha256=4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce\n",
+    "host_facts_sha256=5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9\n",
+    "hardware_model=fixture\n",
+    "installed_ram_mb=4096\n",
+    "capture_utc=2026-11-29T00:00:00Z\n",
+    "operator_label=operator-fixture\n",
+    "reviewer_label=reviewer-fixture\n",
+    "workload_protocol=mixed-workspace-v1\n",
+    "trace_sha256=6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b\n",
+    "baseline_4gb_evidence_sha256=d4735a06a6e2b4e8d0b6d0b2e0e5c2f5e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0\n",
+);
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// SHA-256 of the golden payload, published so both implementations can be compared by hand.
+const GOLDEN_SIGNING_DIGEST: &str = "a4065adcca3903db38160c4ef24d23a57fb1dc2e59c5f6076b33ab2e49a828ea";
+
+fn golden_signing_digest() -> Result<String> {
+    let map: std::collections::BTreeMap<String, String> = GOLDEN_FIELDS_FIXTURE
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+    Ok(signing_digest(&map))
+}
+
 fn cmd_keygen(args: &[String]) -> Result<()> {
     let out = single_flag(args, "--out")?;
     let operator = keypair(FIXTURE_P, FIXTURE_Q)?;
@@ -135,6 +174,21 @@ fn cmd_keygen(args: &[String]) -> Result<()> {
     println!("reviewer_key_n={:x}", reviewer.n);
     println!("reviewer_key_e={}", reviewer.e);
     println!("probe_roundtrip=true");
+    // The complete catalog, so the CI mirror can be checked against the binary instead of against
+    // its own copy of these numbers. A mirrored constant that is not on this list is a constant
+    // nobody would notice going stale.
+    println!("catalog_domain={CHAIN_DOMAIN}");
+    println!("catalog_message_bits={MESSAGE_DOMAIN_BITS}");
+    println!("catalog_fold_seed={FOLD_SEED:#018x}");
+    println!("catalog_fold_multiplier={FOLD_MULTIPLIER:#018x}");
+    println!("catalog_operator_p={FIXTURE_P}");
+    println!("catalog_operator_q={FIXTURE_Q}");
+    println!("catalog_operator_n={}", operator.n);
+    println!("catalog_reviewer_p={FIXTURE_P2}");
+    println!("catalog_reviewer_q={FIXTURE_Q2}");
+    println!("catalog_reviewer_n={}", reviewer.n);
+    println!("golden_fields_hex={}", hex_encode(GOLDEN_FIELDS_FIXTURE.as_bytes()));
+    println!("golden_signing_digest={}", golden_signing_digest()?);
     println!("warning=these are structural fixture keys, not production cryptography");
     println!("warning=a real attestation needs a vetted key pair generated out of band");
 
@@ -301,6 +355,28 @@ mod tests {
             map.insert(key.to_string(), value);
         }
         map
+    }
+
+    #[test]
+    fn golden_fixture_digest_matches_the_published_constant() {
+        // The CI mirror reproduces this digest from the binary's own catalog. If the domain, the
+        // signed-field list, or their order changes, this constant must change too, and both
+        // implementations fail together instead of quietly comparing different things.
+        let digest = golden_signing_digest().expect("golden digest");
+        assert_eq!(
+            digest, GOLDEN_SIGNING_DIGEST,
+            "the golden fixture digest moved; update GOLDEN_SIGNING_DIGEST and the CI mirror"
+        );
+    }
+
+    #[test]
+    fn golden_fields_cover_exactly_the_signed_field_list() {
+        let keys: Vec<&str> = GOLDEN_FIELDS_FIXTURE
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, _)| key)
+            .collect();
+        assert_eq!(keys, SIGNED_FIELDS.to_vec());
     }
 
     #[test]

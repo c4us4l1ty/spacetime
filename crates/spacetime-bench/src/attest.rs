@@ -40,6 +40,12 @@ pub const CHAIN_SCHEMA_VERSION: u32 = 1;
 /// Domain separation string, included verbatim in the payload.
 pub const CHAIN_DOMAIN: &str = "spacetime.attestation.chain";
 
+/// Seed and multiplier for the digest fold. Public so the CI mirror can be compared against the
+/// binary instead of against a second copy of these numbers that nobody tests.
+pub const FOLD_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+/// Multiplier used by every fold and mix in this module. See [`FOLD_SEED`].
+pub const FOLD_MULTIPLIER: u64 = 0x0000_0100_0000_01b3;
+
 /// Fields covered by the signatures, in payload order.
 ///
 /// This list is the contract. Adding a field is a schema-version bump; forgetting one is a hole, so
@@ -349,7 +355,7 @@ fn fold_mix(value: u64, domain: &[u8]) -> u64 {
     let mut accumulator = value;
     for byte in domain {
         accumulator ^= *byte as u64;
-        accumulator = accumulator.wrapping_mul(0x0000_0100_0000_01b3);
+        accumulator = accumulator.wrapping_mul(FOLD_MULTIPLIER);
     }
     accumulator
 }
@@ -374,10 +380,10 @@ pub fn digest_fold(digest: &str) -> std::result::Result<u64, ChainFailure> {
             "signing digest is not 64 hex characters".to_string(),
         ));
     }
-    let mut accumulator: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut accumulator: u64 = FOLD_SEED;
     for byte in bytes {
         accumulator ^= *byte as u64;
-        accumulator = accumulator.wrapping_mul(0x0000_0100_0000_01b3);
+        accumulator = accumulator.wrapping_mul(FOLD_MULTIPLIER);
     }
     Ok(accumulator >> 1)
 }

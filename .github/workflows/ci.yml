@@ -434,62 +434,77 @@ jobs:
         run: |
           cargo build --release --locked -p spacetime-ctl
           CTL=target/release/spacetime-ctl
+          check() {
+            if ! "$@"; then
+              echo "::error::provenance step failed at: $*"
+              exit 1
+            fi
+          }
           $CTL provenance keygen > target/keygen.txt
           cat target/keygen.txt
-          grep -q '^probe_roundtrip=true$' target/keygen.txt
-          grep -q '^signed_field_count=13$' target/keygen.txt
-          grep -q 'not production cryptography' target/keygen.txt
-          grep -q '^operator_key_e=65537$' target/keygen.txt
+          check grep -q '^probe_roundtrip=true$' target/keygen.txt
+          check grep -q '^signed_field_count=13$' target/keygen.txt
+          check grep -q 'not production cryptography' target/keygen.txt
+          check grep -q '^operator_key_e=65537$' target/keygen.txt
           $CTL provenance keygen --out target/attestation.template
           cat target/attestation.template
           # A blank template must not verify: this is the regression that matters.
           if $CTL provenance verify --attestation target/attestation.template; then
-            echo "a blank template verified; the signature check is broken"
+            echo "::error::a blank template verified; the signature check is broken"
             exit 1
           fi
-          # Build a fully signed chain with the tooling itself, then verify it.
+          # Build a fully signed chain from a Python mirror of the fold, then verify it. The mirror
+          # reads the catalog from the binary and reproduces its golden digest before it signs
+          # anything, so a diverged mirror fails loudly instead of testing itself.
           python3 - <<'PY'
-          import hashlib
+          import hashlib, re
+          catalog = {}
+          for line in open("target/keygen.txt"):
+              if "=" in line:
+                  k, v = line.strip().split("=", 1)
+                  catalog[k] = v
+          MASK = (1 << 64) - 1
+          def fold(d):
+              a = int(catalog["catalog_fold_seed"], 0)
+              for b in d.encode():
+                  a ^= b; a = (a * int(catalog["catalog_fold_multiplier"], 0)) & MASK
+              return a >> 1
+          def mix(v, dom):
+              for b in dom:
+                  v ^= b; v = (v * int(catalog["catalog_fold_multiplier"], 0)) & MASK
+              return v
+          golden = bytes.fromhex(catalog["golden_fields_hex"])
+          payload = catalog["catalog_domain"].encode() + b"\n" + golden
+          mirror_digest = hashlib.sha256(payload).hexdigest()
+          if mirror_digest != catalog["golden_signing_digest"]:
+              raise SystemExit(
+                  "::error::mirror golden digest "
+                  + mirror_digest + " != binary " + catalog["golden_signing_digest"])
+          print("mirror reproduces the binary golden digest:", mirror_digest)
           measurement = (
               "schema_version=1\ntarget_profile=4gb_potato\nmeasurement_host=potato-target-lab\n"
               "peak_rss_kb=3000000\nboot_ms=900\ntab_switch_ms=900\n"
           )
           open("target/signed.measurement", "w").write(measurement)
-          meas_sha = hashlib.sha256(measurement.encode()).hexdigest()
-          fields = {
-              "schema_version": "1",
-              "target_profile": "4gb_potato",
-              "measurement_host": "potato-target-lab",
-              "measurement_sha256": meas_sha,
-              "host_facts_sha256": hashlib.sha256(b"host-facts").hexdigest(),
-              "hardware_model": "Celeron-N3060",
-              "installed_ram_mb": "4096",
-              "capture_utc": "2026-11-29T10:00:00Z",
-              "operator_label": "alice",
-              "reviewer_label": "bob",
-              "workload_protocol": "mixed-workspace-v1",
-              "trace_sha256": hashlib.sha256(b"trace").hexdigest(),
-              "baseline_4gb_evidence_sha256": hashlib.sha256(b"other").hexdigest(),
-          }
+          fields = dict(line.split("=", 1) for line in golden.decode().splitlines() if "=" in line)
+          fields["measurement_host"] = "potato-target-lab"
+          fields["measurement_sha256"] = hashlib.sha256(measurement.encode()).hexdigest()
+          fields["host_facts_sha256"] = hashlib.sha256(b"host-facts").hexdigest()
+          fields["operator_label"] = "alice"
+          fields["reviewer_label"] = "bob"
+          fields["hardware_model"] = "Celeron-N3060"
+          fields["capture_utc"] = "2026-11-29T10:00:00Z"
           order = ["schema_version","target_profile","measurement_host","measurement_sha256",
                    "host_facts_sha256","hardware_model","installed_ram_mb","capture_utc",
                    "operator_label","reviewer_label","workload_protocol","trace_sha256",
                    "baseline_4gb_evidence_sha256"]
-          payload = "spacetime.attestation.chain\n" + "".join(f"{k}={fields[k]}\n" for k in order)
-          MASK = (1 << 64) - 1
-          def fold(d):
-              a = 0xcbf29ce484222325
-              for b in d.encode():
-                  a ^= b; a = (a * 0x00000100000001B3) & MASK
-              return a >> 1
-          def mix(v, dom):
-              for b in dom:
-                  v ^= b; v = (v * 0x00000100000001B3) & MASK
-              return v
+          payload = catalog["catalog_domain"] + "\n" + "".join(f"{k}={fields[k]}\n" for k in order)
           digest = hashlib.sha256(payload.encode()).hexdigest()
-          op_msg = mix(fold(digest), b"operator") >> 4
-          rv_msg = mix(fold(digest), b"reviewer") >> 4
-          P, Q, P2, Q2, E = 3_000_000_019, 3_000_000_037, 3_000_000_077, 3_000_000_109, 65_537
+          op_msg = mix(fold(digest), b"operator") >> (64 - int(catalog["catalog_message_bits"]))
+          rv_msg = mix(fold(digest), b"reviewer") >> (64 - int(catalog["catalog_message_bits"]))
+          P, Q = int(catalog["catalog_operator_p"]), int(catalog["catalog_operator_q"])
+          P2, Q2 = int(catalog["catalog_reviewer_p"]), int(catalog["catalog_reviewer_q"])
+          E = int(catalog["operator_key_e"])
           def inv(a, m):
               r0, r1, s0, s1 = a, m, 1, 0
               while r1:
@@ -499,11 +514,14 @@ jobs:
               return s0 % m
           on, od = P * Q, inv(E, (P - 1) * (Q - 1))
           rn, rd = P2 * Q2, inv(E, (P2 - 1) * (Q2 - 1))
+          assert on == int(catalog["catalog_operator_n"]), "operator modulus drift"
+          assert rn == int(catalog["catalog_reviewer_n"]), "reviewer modulus drift"
           assert op_msg < on and rv_msg < rn
+          open("target/mirror-digest.txt", "w").write(digest + "\n")
           lines = ["# signed fixture chain built by CI"]
           lines += [f"{k}={fields[k]}" for k in order]
-          lines += [f"operator_key_label=operator-fixture", f"operator_key_n={on:x}",
-                    f"operator_key_e={E}", f"reviewer_key_label=reviewer-fixture",
+          lines += ["operator_key_label=operator-fixture", f"operator_key_n={on:x}",
+                    f"operator_key_e={E}", "reviewer_key_label=reviewer-fixture",
                     f"reviewer_key_n={rn:x}", f"reviewer_key_e={E}",
                     f"operator_signature={pow(op_msg, od, on)}",
                     f"reviewer_signature={pow(rv_msg, rd, rn)}"]
@@ -511,12 +529,21 @@ jobs:
           print("signed chain written:", len(lines), "lines")
           PY
           $CTL provenance verify --attestation target/signed.chain | tee target/signed-verify.txt
-          grep -q '^attestation_status=verified$' target/signed-verify.txt
-          grep -q '^gate=unmeasured$' target/signed-verify.txt
+          check grep -q '^attestation_status=verified$' target/signed-verify.txt
+          # The mirror and the binary must agree on the digest, or the fixture keys are not the
+          # ones this build actually uses.
+          BINARY_DIGEST=$(sed -n 's/^signing_digest=//p' target/signed-verify.txt)
+          MIRROR_DIGEST=$(cat target/mirror-digest.txt)
+          echo "binary_digest=$BINARY_DIGEST mirror_digest=$MIRROR_DIGEST"
+          if [ "$BINARY_DIGEST" != "$MIRROR_DIGEST" ]; then
+            echo "::error::the Python mirror and the binary disagree on the signing digest"
+            exit 1
+          fi
+          check grep -q '^gate=unmeasured$' target/signed-verify.txt
           # Flip one signed byte: it must be rejected.
           sed 's/^operator_label=alice$/operator_label=mallory/' target/signed.chain > target/tampered.chain
           if $CTL provenance verify --attestation target/tampered.chain; then
-            echo "a tampered field still verified"
+            echo "::error::a tampered field still verified"
             exit 1
           fi
           # The same valid chain, paired with the measurement and provenance it covers, is consumed
@@ -524,23 +551,24 @@ jobs:
           printf 'schema_version=1\ntarget_profile=4gb_potato\nmeasurement_host=potato-target-lab\nmeasurement_sha256=%s\nhost_facts_sha256=%s\nhardware_model=Celeron-N3060\ninstalled_ram_mb=4096\ncapture_utc=2026-11-29T10:00:00Z\noperator=alice\nreviewer=bob\nworkload_protocol=mixed-workspace-v1\n' \
             "$(sha256sum target/signed.measurement | cut -d' ' -f1)" \
             "$(printf 'host-facts' | sha256sum | cut -d' ' -f1)" > target/signed.provenance
-          $CTL machine gate --measurement target/signed.measurement --provenance target/signed.provenance --attestation target/signed.chain | tee target/gate-signed.txt
-          grep -q 'provenance_gate=verified_target_4gb' target/gate-signed.txt
-          grep -q 'attestation=verified' target/gate-signed.txt
-          grep -q 'ci_marker=true' target/gate-signed.txt
+          $CTL machine gate --measurement target/signed.measurement --provenance target/signed.provenance --attestation target/signed.chain > target/gate-signed.txt 2>&1 || true
+          cat target/gate-signed.txt
+          check grep -q 'provenance_gate=verified_target_4gb' target/gate-signed.txt
+          check grep -q 'attestation=verified' target/gate-signed.txt
+          check grep -q 'ci_marker=true' target/gate-signed.txt
           # CI is never the recorded physical machine, so even a perfectly signed chain is
           # withheld from release, and the report says which signal withheld it.
           if grep -q 'release_gate=measured' target/gate-signed.txt; then
-            echo "a CI host claimed a measured release gate"
+            echo "::error::a CI host claimed a measured release gate"
             exit 1
           fi
-          grep -Eq 'release_gate=unmeasured_(virtual|ci)_host' target/gate-signed.txt
+          check grep -Eq 'release_gate=unmeasured_(virtual|ci)_host' target/gate-signed.txt
           # CI's own measurement can never reach a measured release gate.
           printf 'schema_version=1\ntarget_profile=4gb_potato\nmeasurement_host=ci_host_bench\npeak_rss_kb=3000000\nboot_ms=900\ntab_switch_ms=900\n' > target/ci.measurement
           $CTL machine gate --measurement target/ci.measurement --provenance target/signed.provenance --attestation target/signed.chain > target/gate-ci.txt 2>&1 || true
           cat target/gate-ci.txt
           if grep -q 'release_gate=measured' target/gate-ci.txt; then
-            echo "CI host reached a measured release gate"
+            echo "::error::CI host reached a measured release gate"
             exit 1
           fi
 
