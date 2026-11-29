@@ -90,6 +90,41 @@ jobs:
             exit 1
           fi
           grep -q 'no graphical display' target/run-desktop-headless.log
+          # The toolchain guard is what turns `cargo: command not found` (127) into an explanation.
+          # PATH must still find coreutils (the script uses `cat`), so it is rebuilt without the
+          # rustup/cargo directories rather than emptied -- and `bash` is invoked by absolute path,
+          # because `env` itself resolves the command through PATH.
+          set +e
+          nocargo_path=""
+          IFS=: read -ra path_parts <<<"$PATH"
+          for part in "${path_parts[@]}"; do
+            case "$part" in
+              */.cargo/* | */rustup/*) continue ;;
+            esac
+            nocargo_path="${nocargo_path:+$nocargo_path:}$part"
+          done
+          env -u DISPLAY -u WAYLAND_DISPLAY PATH="$nocargo_path" "$(command -v bash)" scripts/run-desktop.sh \
+            > target/run-desktop-nocargo.log 2>&1
+          nocargo_status=$?
+          set -e
+          if [ "$nocargo_status" -ne 2 ]; then
+            echo "::error::launcher without cargo exited $nocargo_status (expected 2)"
+            cat target/run-desktop-nocargo.log
+            exit 1
+          fi
+          grep -q 'no Rust toolchain' target/run-desktop-nocargo.log
+          # This build has no Wayland backend, so a Wayland-only session must be told that.
+          set +e
+          env -u DISPLAY WAYLAND_DISPLAY=wayland-0 scripts/run-desktop.sh \
+            > target/run-desktop-wayland.log 2>&1
+          wayland_status=$?
+          set -e
+          if [ "$wayland_status" -ne 2 ]; then
+            echo "::error::Wayland-only launch exited $wayland_status (expected 2)"
+            cat target/run-desktop-wayland.log
+            exit 1
+          fi
+          grep -q 'needs X11' target/run-desktop-wayland.log
           # --release reuses the binary the Release build step already produced; the default debug
           # profile would trigger a second, redundant full compile inside this step.
           scripts/run-desktop.sh --cli --release help > target/run-desktop-cli.log

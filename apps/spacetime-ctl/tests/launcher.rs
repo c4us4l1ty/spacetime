@@ -6,6 +6,11 @@
 //! that it fails loudly and early when there is no display, and that it never silently drops the
 //! profile the caller asked for.
 
+// The launcher is a bash script for Linux, and the README scopes the app to Linux x86-64, so these
+// assertions only make sense where bash exists. Elsewhere the file compiles to nothing rather than
+// failing for a reason that has nothing to do with the change under test.
+#![cfg(unix)]
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -16,14 +21,82 @@ fn script() -> PathBuf {
         .unwrap_or_else(|error| panic!("scripts/run-desktop.sh must exist: {error}"))
 }
 
-fn run_without_display(args: &[&str]) -> std::process::Output {
-    Command::new("bash")
+/// Write an executable stub named `cargo` into a scratch directory and return that directory.
+///
+/// Every behavioural test controls PATH explicitly instead of inheriting one. Asserting "a missing
+/// display reports a missing display" against an ambient PATH would in fact assert the toolchain
+/// branch on a machine without Rust, and the test would be measuring the machine rather than the
+/// script.
+fn cargo_stub_dir() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cargo-stub");
+    std::fs::create_dir_all(&dir).expect("the test scratch directory must be creatable");
+    let stub = dir.join("cargo");
+    std::fs::write(&stub, "#!/bin/sh\nexit 0\n").expect("the cargo stub must be writable");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
+        .expect("the cargo stub must be executable");
+    dir
+}
+
+/// Run the launcher with a PATH that does or does not contain a `cargo`, and a chosen display.
+///
+/// The launcher checks the toolchain before the display, so a test must state which of the two it
+/// is exercising. "No cargo" is built by dropping the directories that actually hold a `cargo`
+/// executable rather than by replacing PATH wholesale: the script still needs `cat` and `awk`.
+fn run_controlling(
+    args: &[&str],
+    cargo_present: bool,
+    display: Option<&str>,
+) -> std::process::Output {
+    let bash = which("bash").expect("bash must be on PATH to run the launcher");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+
+    let search: Vec<PathBuf> = if cargo_present {
+        let mut entries = vec![cargo_stub_dir()];
+        entries.extend(std::env::split_paths(&path));
+        entries
+    } else {
+        std::env::split_paths(&path)
+            .filter(|dir| !dir.join("cargo").exists())
+            .collect()
+    };
+
+    let mut command = Command::new(bash);
+    command
         .arg(script())
         .args(args)
-        .env_remove("DISPLAY")
+        .env("PATH", std::env::join_paths(search).expect("a filtered PATH must be joinable"))
         .env_remove("WAYLAND_DISPLAY")
+        .env_remove("DISPLAY");
+    if let Some(value) = display {
+        command.env("DISPLAY", value);
+    }
+    command.output().expect("the launcher must be runnable")
+}
+
+/// Run the launcher with WAYLAND_DISPLAY set, DISPLAY unset, and a `cargo` visible on PATH.
+fn run_controlling_with_wayland(args: &[&str]) -> std::process::Output {
+    let bash = which("bash").expect("bash must be on PATH to run the launcher");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut search = vec![cargo_stub_dir()];
+    search.extend(std::env::split_paths(&path));
+
+    Command::new(bash)
+        .arg(script())
+        .args(args)
+        .env("PATH", std::env::join_paths(search).expect("a filtered PATH must be joinable"))
+        .env("WAYLAND_DISPLAY", "wayland-0")
+        .env_remove("DISPLAY")
         .output()
         .expect("the launcher must be runnable")
+}
+
+/// Minimal `which`: the first PATH entry holding an executable with this name.
+fn which(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
 }
 
 #[test]
@@ -49,7 +122,7 @@ fn launcher_is_executable_and_parses() {
 
 #[test]
 fn launcher_explains_a_missing_display_instead_of_failing_inside_the_graphics_stack() {
-    let output = run_without_display(&[]);
+    let output = run_controlling(&[], true, None);
     assert_eq!(
         output.status.code(),
         Some(2),
@@ -63,6 +136,50 @@ fn launcher_explains_a_missing_display_instead_of_failing_inside_the_graphics_st
     assert!(
         stderr.contains("--cli"),
         "the guard must point at the headless alternative, got: {stderr}"
+    );
+}
+
+/// Without a toolchain the failure is `cargo: command not found` and exit 127, from inside the
+/// build step, with no hint that Rust is the missing piece. The launcher checks first now.
+#[test]
+fn launcher_explains_a_missing_toolchain() {
+    let output = run_controlling(&[], false, Some(":0"));
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a launch without cargo must exit 2, not 127 from the build step"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no Rust toolchain"),
+        "the toolchain guard must name the cause, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("rustup.rs"),
+        "the guard must say where to get a toolchain, got: {stderr}"
+    );
+}
+
+/// The GUI is built with eframe's `x11` feature only. A compositor that exports WAYLAND_DISPLAY but
+/// not DISPLAY passes a naive "is any display set" check and then fails inside glutin. The guard
+/// has to be about X11.
+#[test]
+fn launcher_rejects_a_wayland_only_session_because_this_build_has_no_wayland_backend() {
+    let output = run_controlling(&[], true, None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("has no native Wayland backend"),
+        "a session with neither display must get the plain headless message, got: {stderr}"
+    );
+
+    // Now the same run with WAYLAND_DISPLAY set and DISPLAY unset. This needs cargo on PATH so the
+    // toolchain guard does not answer first.
+    let output = run_controlling_with_wayland(&[]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("needs X11") && stderr.contains("WAYLAND_DISPLAY"),
+        "a Wayland-only session must be told this build has no Wayland backend, got: {stderr}"
     );
 }
 

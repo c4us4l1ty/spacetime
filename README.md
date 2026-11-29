@@ -29,8 +29,13 @@ That builds and opens the native window. The first build compiles `eframe`/`egui
 minutes; later builds are incremental. Add `--release` for an optimized build, or `--cli <args>` to
 drive the same app without a window.
 
-The window needs a desktop session. On a headless machine the script says so and exits 2 rather than
-failing inside the graphics stack. To run it over SSH, forward X (`ssh -X`), or use the CLI.
+The window needs a desktop session **with X11**. This build links eframe's `x11` feature only, so it
+has no native Wayland backend; on a Wayland compositor it runs through XWayland. The script checks
+this before building and exits 2 with the reason rather than failing inside the graphics stack. To
+run it over SSH, forward X (`ssh -X`), or use `--cli`.
+
+It also checks for `cargo` first, so a machine without Rust gets told to install it instead of
+`cargo: command not found` from the middle of the build.
 
 ### System packages
 

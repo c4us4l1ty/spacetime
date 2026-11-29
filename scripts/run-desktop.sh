@@ -44,11 +44,41 @@ case "$profile" in
   *) echo "internal: bad profile $profile" >&2; exit 2 ;;
 esac
 
-# A missing X11/Wayland display is the most common first-run failure and the least self-explanatory
-# one: eframe aborts with a GL/winit error that says nothing about the real cause.
-if [[ "$mode" == "desktop" && -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
+# Fail on a missing toolchain here, where it can be explained, rather than at the cargo invocation
+# with `cargo: command not found` and a 127.
+if ! command -v cargo >/dev/null 2>&1; then
   cat >&2 <<'EOF'
-run-desktop: no graphical display detected (DISPLAY and WAYLAND_DISPLAY are both unset).
+run-desktop: no Rust toolchain found (`cargo` is not on PATH).
+
+Install Rust from https://rustup.rs — the repository pins `rust-version = "1.88"`:
+
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+    . "$HOME/.cargo/env"
+
+The window also needs X11 and OpenGL. On Debian/Ubuntu:
+
+    sudo apt-get install -y build-essential pkg-config libxkbcommon-x11-0 libgl1 libgl1-mesa-dri
+EOF
+  exit 2
+fi
+
+# The window is built against eframe's `x11` feature only -- there is no Wayland backend in this
+# build. A compositor that exports WAYLAND_DISPLAY but not DISPLAY (no XWayland) would otherwise
+# pass this guard and then fail deep inside glutin, so the check is about X11, not "a display".
+if [[ "$mode" == "desktop" && -z "${DISPLAY:-}" ]]; then
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    cat >&2 <<'EOF'
+run-desktop: this build needs X11, and DISPLAY is unset (only WAYLAND_DISPLAY is set).
+
+The window is compiled with eframe's `x11` feature, so it has no native Wayland backend. Either
+enable XWayland on your compositor, or run it without a window:
+
+    ./scripts/run-desktop.sh --cli workspace
+EOF
+    exit 2
+  fi
+  cat >&2 <<'EOF'
+run-desktop: no graphical display detected (DISPLAY is unset).
 
 This launches a native window. Run it from a desktop session, or over SSH with X forwarding:
 
