@@ -26,10 +26,10 @@ jobs:
           ref: ${{ github.ref_name }}
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install rustfmt
-        uses: taiki-e/install-action@v2
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          tool: rustfmt
+          components: rustfmt
 
       - name: Apply formatting
         run: |
