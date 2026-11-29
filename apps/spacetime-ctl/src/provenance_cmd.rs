@@ -8,11 +8,11 @@
 //! None of these changes a release gate. `machine gate` and `machine provenance` own that decision,
 //! and a verified chain is only one of the inputs they need.
 
+use crate::spacetime_bench::attest::{is_probable_prime, mod_pow};
 use crate::spacetime_bench::attest::{
     parse_attestation, render_attestation, rsa_verify, signing_digest, signing_payload,
     AttestationChain, ChainFailure, PublicKey, CHAIN_SCHEMA_VERSION, SIGNED_FIELDS,
 };
-use crate::spacetime_bench::attest::{is_probable_prime, mod_pow};
 use spacetime_types::{Result, SpacetimeError};
 use std::collections::BTreeMap;
 use std::fs;
@@ -33,7 +33,9 @@ pub fn cmd_provenance(args: &[String]) -> Result<()> {
         Some(other) => Err(SpacetimeError::new(format!(
             "unknown provenance subcommand: {other} (expected keygen, verify, or show)"
         ))),
-        None => Err(SpacetimeError::new("usage: provenance <keygen|verify|show>")),
+        None => Err(SpacetimeError::new(
+            "usage: provenance <keygen|verify|show>",
+        )),
     }
 }
 
@@ -68,7 +70,6 @@ fn mod_inverse(a: u64, m: u64) -> Option<u64> {
     Some(old_s.rem_euclid(m as i128) as u64)
 }
 
-
 /// A fixed probe below the modulus, used only to prove a derived key pair round-trips.
 fn probe_message() -> u64 {
     1_000_003
@@ -82,7 +83,9 @@ struct KeyPair {
 
 fn keypair(p: u64, q: u64) -> Result<KeyPair> {
     if !is_probable_prime(p) || !is_probable_prime(q) || p == q {
-        return Err(SpacetimeError::new("fixture primes are not distinct primes"));
+        return Err(SpacetimeError::new(
+            "fixture primes are not distinct primes",
+        ));
     }
     let n = p
         .checked_mul(q)
@@ -159,7 +162,9 @@ fn cmd_keygen(args: &[String]) -> Result<()> {
         ));
         template.push_str("operator_signature=\nreviewer_signature=\n");
         fs::write(Path::new(&path), template).map_err(|error| {
-            SpacetimeError::new(format!("could not write attestation template {path}: {error}"))
+            SpacetimeError::new(format!(
+                "could not write attestation template {path}: {error}"
+            ))
         })?;
         println!("template_written={path}");
     }

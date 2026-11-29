@@ -95,9 +95,7 @@ impl PublicKey {
 
     fn validate(&self) -> Result<()> {
         if self.label.trim().is_empty() || self.label.len() > 64 {
-            return Err(SpacetimeError::new(
-                "public key label must be 1..=64 bytes",
-            ));
+            return Err(SpacetimeError::new("public key label must be 1..=64 bytes"));
         }
         if self.e < 3 || self.e > 1_000_003 || self.e % 2 == 0 {
             return Err(SpacetimeError::new(
@@ -161,9 +159,9 @@ impl ChainFailure {
             Self::ReviewerSignatureInvalid => {
                 "attestation reviewer signature does not verify".to_string()
             }
-            Self::FieldMismatch(field) => format!(
-                "attestation field {field} does not match the bundle under review"
-            ),
+            Self::FieldMismatch(field) => {
+                format!("attestation field {field} does not match the bundle under review")
+            }
         }
     }
 }

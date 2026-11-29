@@ -2,8 +2,8 @@
 
 use spacetime_bench::{
     baseline_profile, baseline_toml, bounded_resource_gate,
-    evaluate_provenance_gate_with_attestation,
-    target_profiles, ProvenanceGateStatus, ResourceGateStatus,
+    evaluate_provenance_gate_with_attestation, target_profiles, ProvenanceGateStatus,
+    ResourceGateStatus,
 };
 use spacetime_cortex::{Cortex, ScriptedCortex};
 use spacetime_exec::leak_audit::run_leak_audit;

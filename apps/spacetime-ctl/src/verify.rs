@@ -24,9 +24,9 @@ use spacetime_bench::simulate::{accept_host_label, firewall_selftest, refused_ho
 use spacetime_bench::workload::{parse_trace_stream, PROTOCOL_VERSION, STEP_COUNT};
 use spacetime_bench::{
     baseline_profile, baseline_toml, evaluate_provenance_gate,
-    evaluate_provenance_gate_with_attestation, profile_by_id, resource_gate,
-    resource_gate_intake, target_profiles, ProfileRole, ProvenanceGateStatus, ResourceGateIntake,
-    ResourceGateStatus, BASELINE_TARGET_PROFILE,
+    evaluate_provenance_gate_with_attestation, profile_by_id, resource_gate, resource_gate_intake,
+    target_profiles, ProfileRole, ProvenanceGateStatus, ResourceGateIntake, ResourceGateStatus,
+    BASELINE_TARGET_PROFILE,
 };
 use spacetime_cortex::adapters::CortexPromptEnvelope;
 use spacetime_cortex::population::{
@@ -1615,7 +1615,10 @@ fn check_provenance_gate_contract(root: &TempRoot) -> Result<String> {
         ("reviewer_label", "bob".to_string()),
         ("workload_protocol", "mixed-workspace-v1".to_string()),
         ("trace_sha256", sha256_hex(b"raw-trace")),
-        ("baseline_4gb_evidence_sha256", sha256_hex(b"other-evidence")),
+        (
+            "baseline_4gb_evidence_sha256",
+            sha256_hex(b"other-evidence"),
+        ),
     ] {
         fields.insert(key.to_string(), value);
     }
@@ -1692,9 +1695,11 @@ fn check_provenance_gate_contract(root: &TempRoot) -> Result<String> {
         "a chain for a different measurement was accepted",
     )?;
 
-    Ok("unmeasured_default=true ci_rejected=true shape_only_unsigned=true \
+    Ok(
+        "unmeasured_default=true ci_rejected=true shape_only_unsigned=true \
         signed_verified=true forged_rejected=true mismatched_bundle_rejected=true"
-        .to_string())
+            .to_string(),
+    )
 }
 
 fn check_population_cycler_and_abc_harness() -> Result<String> {
