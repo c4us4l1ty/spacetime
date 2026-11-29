@@ -438,7 +438,10 @@ jobs:
           check() {
             if ! "$@"; then
               echo "::error::provenance step failed at: $*"
-              [ -n "$LAST_LOG" ] && [ -f "$LAST_LOG" ] && cat "$LAST_LOG"
+              # The job log is not readable from every client, but annotations are.
+              if [ -n "$LAST_LOG" ] && [ -f "$LAST_LOG" ]; then
+                while IFS= read -r line; do echo "::warning::$line"; done < "$LAST_LOG"
+              fi
               exit 1
             fi
           }
