@@ -1,0 +1,60 @@
+name: Format helper
+
+# Temporary helper: apply rustfmt on the exact toolchain CI uses, then publish the patch as a
+# run artifact. The development sandbox has no Rust toolchain and cannot reach static.rust-lang.org,
+# so this is how the formatting pass gets applied. Delete this file once formatting is clean.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fmt:
+    name: Apply rustfmt and publish the patch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install rustfmt
+        uses: taiki-e/install-action@v2
+        with:
+          tool: rustfmt
+
+      - name: Show version
+        run: rustfmt --version
+
+      - name: Check formatting
+        run: |
+          set +e
+          cargo fmt --all -- --check > fmt-check.log 2>&1
+          status=$?
+          set -e
+          echo "check_status=$status"
+          sed -n '1,200p' fmt-check.log
+          exit 0
+
+      - name: Apply formatting
+        run: cargo fmt --all
+
+      - name: Publish the diff
+        run: |
+          git diff > fmt.patch
+          if [ -s fmt.patch ]; then
+            echo "patch_lines=$(wc -l < fmt.patch)"
+            cat fmt.patch
+          else
+            echo "patch is empty: the tree is already formatted"
+          fi
+
+      - name: Upload patch
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustfmt-patch
+          path: fmt.patch
+          if-no-files-found: warn
+          retention-days: 7
