@@ -124,7 +124,8 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 /// SHA-256 of the golden payload, published so both implementations can be compared by hand.
-const GOLDEN_SIGNING_DIGEST: &str = "a4065adcca3903db38160c4ef24d23a57fb1dc2e59c5f6076b33ab2e49a828ea";
+const GOLDEN_SIGNING_DIGEST: &str =
+    "a4065adcca3903db38160c4ef24d23a57fb1dc2e59c5f6076b33ab2e49a828ea";
 
 fn golden_signing_digest() -> Result<String> {
     let map: std::collections::BTreeMap<String, String> = GOLDEN_FIELDS_FIXTURE
@@ -187,7 +188,10 @@ fn cmd_keygen(args: &[String]) -> Result<()> {
     println!("catalog_reviewer_p={FIXTURE_P2}");
     println!("catalog_reviewer_q={FIXTURE_Q2}");
     println!("catalog_reviewer_n={}", reviewer.n);
-    println!("golden_fields_hex={}", hex_encode(GOLDEN_FIELDS_FIXTURE.as_bytes()));
+    println!(
+        "golden_fields_hex={}",
+        hex_encode(GOLDEN_FIELDS_FIXTURE.as_bytes())
+    );
     println!("golden_signing_digest={}", golden_signing_digest()?);
     println!("warning=these are structural fixture keys, not production cryptography");
     println!("warning=a real attestation needs a vetted key pair generated out of band");
