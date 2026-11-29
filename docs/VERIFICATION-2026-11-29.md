@@ -79,8 +79,8 @@ instead of one.
   `"unmeasured_target_4gb"`, `performance_claims` remains `"unmeasured"`, and `block3_done`
   remains `false`.
 - **No provenance.** An accepted trace still reports `gate=unmeasured`. Physical provenance is
-  out of band, per `bench/measurements/PROVENANCE-TEMPLATE.md`, and a reviewed
-  provenance-consuming gate is still an open decision.
+  out of band, per `bench/measurements/PROVENANCE-TEMPLATE.md`. The provenance-consuming gate now
+  exists (increment below), but it has nothing to consume until someone measures the potato.
 - **No sandbox claim.** `hostclass` is a classifier. Every signal it reads is spoofable by a guest;
   it stops accidents, not adversaries.
 - **Not the whole product workload.** `--bench-workload` drives the product state machine without a
@@ -89,3 +89,65 @@ instead of one.
   `mode=headless`.
 - **No hardware.** The 4 GB potato machine is still required for the gate, and the run is still one
   evening of operator work described in the runbook.
+
+## Increment: the provenance gate consumes signatures
+
+Run `46250343629` — three jobs green, all 41 gates pass.
+
+The gate previously trusted twelve `key=value` lines in a text file. Anyone who could type could
+satisfy it, which is exactly the property a provenance gate must not have. It now also consumes a
+signed chain: thirteen fields, two distinct keys, per-role domain separation, and a bundle-binding
+check that the signed record covers *this* measurement digest. A forged signature, a dropped field,
+a role swap, or a valid chain for a different bundle is rejected with a non-zero exit.
+
+`provenance keygen|verify|show` performs the signing and checking. The keys are 63-bit structural
+fixtures — enough to prove the protocol and to make a silent regression impossible, nowhere near
+production cryptography, and the tool says so on every run. A blank template cannot verify; `keygen`
+proves its own key pair on a probe before printing anything.
+
+### Where release is withheld
+
+Signatures answer "is this record real?". They cannot answer "was this decided on the recorded
+machine?". The gate therefore prints `attesting_host=` and `ci_marker=` and withholds release as
+`unmeasured_virtual_host` or `unmeasured_ci_host` unless the process asking is the physical box.
+Only the verified state is downgraded, so every other label still names the reason that applied.
+
+`provenance_gate=` reports evidence and `release_gate=` reports the decision. They were briefly the
+same field, which produced a report that said `provenance_gate=measured_target_4gb` and
+`release_gate=` withheld in the same breath. Splitting them is why the CI assertion for a signed
+chain reads `provenance_gate=verified_target_4gb` and then separately requires that release is not
+claimed.
+
+This is an accident guard, not a boundary: an operator can sign on the potato and copy the files.
+Trust still comes from the out-of-band record and a reviewer.
+
+### Defects this increment found
+
+Every one of these was found by CI, because the sandbox still has no Rust compiler:
+
+1. `optional_flag` was called three times in the attestation branch, but it accepts exactly one flag
+   name and rejects any other. `machine gate --measurement a --provenance b --attestation c` — the
+   only shape a person types — failed with `unknown --measurement flag: --provenance`. The branch
+   existed for a full increment without ever being run; the contract test calls the library
+   directly, and CI only exercised the blank-template refusal.
+2. The missing-field unit test used dummy moduli below the 2^40 key floor, so key validation fired
+   first and the test asserted the wrong error.
+3. `provenance_gate` printed the release label, so evidence and decision contradicted each other in
+   one report.
+
+### Why the CI mirror changed shape
+
+The signing step originally re-typed the fixture primes, fold seed, and domain in Python, which
+meant it was mostly checking that Python agrees with Python. `keygen` now prints the catalog and a
+golden digest over a fixed field set; the mirror must reproduce that digest before it signs
+anything, and a Rust test pins the same digest. Either side drifting now fails with a named reason.
+
+A second process lesson: check-run annotations keep only the first line of an output block. Three
+rounds were spent on `Process completed with exit code 1` before the step was changed to emit its
+report as one annotation per line. The fix was worth more than the diagnosis.
+
+### Unchanged
+
+`resource_gate` remains `unmeasured_target_4gb`, `performance_claims` remains `unmeasured`, and
+`block3_done` remains `false`. The gate that would consume a real measurement is now real; there is
+still no real measurement.
