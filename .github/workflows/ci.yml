@@ -73,6 +73,37 @@ jobs:
             sed -n '1,30s/^/::error::/p' target/native-window.log
             exit 1
           fi
+          # The one-command launcher is the documented entry point, so exercise the parts that can
+          # rot silently: its parse, its headless guard, and the window it actually starts.
+          bash -n scripts/run-desktop.sh
+          scripts/run-desktop.sh --help > target/run-desktop-help.log
+          grep -q 'run-desktop.sh' target/run-desktop-help.log
+          # Capture the status explicitly: under the step's `set -e` a bare non-zero call would
+          # abort the step before the assertion could run.
+          set +e
+          env -u DISPLAY -u WAYLAND_DISPLAY scripts/run-desktop.sh > target/run-desktop-headless.log 2>&1
+          headless_status=$?
+          set -e
+          if [ "$headless_status" -ne 2 ]; then
+            echo "::error::headless launch exited $headless_status (expected 2)"
+            cat target/run-desktop-headless.log
+            exit 1
+          fi
+          grep -q 'no graphical display' target/run-desktop-headless.log
+          # --release reuses the binary the Release build step already produced; the default debug
+          # profile would trigger a second, redundant full compile inside this step.
+          scripts/run-desktop.sh --cli --release help > target/run-desktop-cli.log
+          grep -q 'space boot' target/run-desktop-cli.log
+          set +e
+          timeout 10 xvfb-run -a scripts/run-desktop.sh --release > target/run-desktop.log 2>&1
+          status=$?
+          set -e
+          cat target/run-desktop.log
+          if [ "$status" -ne 124 ]; then
+            echo "::error::run-desktop.sh exited with status $status (expected timeout)"
+            sed -n '1,30s/^/::error::/p' target/run-desktop.log
+            exit 1
+          fi
 
       - name: Rust workspace interface smoke
         run: |

@@ -18,12 +18,51 @@ NOT use, modify, sub-license, or redistribute this code for any purpose without 
 
 ---
 
-## Try the experimental Rust workspace (Linux x86-64)
+## Run the app (Linux x86-64)
 
-Spacetime is **not yet a finished or hardened product**. The early workspace is a Rust
-terminal interface, not the planned graphical tabbed app. Use trusted programs only; do not use
-it for malware or assume it prevents host compromise. It requires a Rust toolchain, QEMU with
-microvm and seccomp support, usable KVM, a compatible Linux kernel, and a static BusyBox.
+```sh
+git pull origin main
+./scripts/run-desktop.sh
+```
+
+That builds and opens the native window. The first build compiles `eframe`/`egui` and takes a few
+minutes; later builds are incremental. Add `--release` for an optimized build, or `--cli <args>` to
+drive the same app without a window.
+
+The window needs a desktop session. On a headless machine the script says so and exits 2 rather than
+failing inside the graphics stack. To run it over SSH, forward X (`ssh -X`), or use the CLI.
+
+### System packages
+
+The window needs X11 and OpenGL. On Debian/Ubuntu:
+
+```sh
+sudo apt-get install -y build-essential pkg-config libxkbcommon-x11-0 libgl1 libgl1-mesa-dri
+```
+
+A Rust toolchain is required; the repository pins `rust-version = "1.88"`.
+
+### What you get
+
+A tabbed mixed-workspace shell: a human terminal tab, an AI surface tab rendering RAM-only
+`SnapshotOnAction` tiles (no screenshots are written to disk), a supervisor panel with non-blocking
+steering, and the Ring -3 human blocker queue for irreversible actions. It opens **without** a guest
+VM — the terminal tab asks for a kernel and BusyBox only when you start one.
+
+There is no daemon, no background service, and no listening port. Everything runs offline: no
+network, no account, no model, no wallet.
+
+Spacetime is **not yet a finished or hardened product**. Use trusted programs only; do not use it for
+malware or assume it prevents host compromise. Starting a guest requires QEMU with microvm and
+seccomp support, usable KVM, a compatible Linux kernel, and a static BusyBox.
+
+## Try the experimental terminal workspace (Linux x86-64)
+
+The terminal-only path is still supported and needs no display:
+
+```sh
+cargo run --locked -p spacetime-ctl -- workspace
+```
 
 ```sh
 cargo run --locked -p spacetime-ctl -- workspace
